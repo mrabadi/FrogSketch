@@ -154,6 +154,7 @@ export function flipElements(scene: Scene, selection: ReadonlySet<string>, axis:
     [axis]: box[axis] * 2 + box[size] - element[axis] - element[size],
     angle: -element.angle,
     points: element.points?.map(point => ({ ...point, [axis]: element[size] - point[axis] })),
+    elbowWaypoints: element.elbowWaypoints?.map(point => ({ ...point, [axis]: element[size] - point[axis] })),
     imageScale: element.kind === 'image' ? [axis === 'x' ? -(element.imageScale?.[0] ?? 1) : element.imageScale?.[0] ?? 1, axis === 'y' ? -(element.imageScale?.[1] ?? 1) : element.imageScale?.[1] ?? 1] : element.imageScale,
   }));
 }
@@ -169,6 +170,7 @@ export function resizeElements(scene: Scene, selection: ReadonlySet<string>, ori
     width: element.width * xScale,
     height: element.height * yScale,
     points: element.points?.map(point => ({ x: point.x * xScale, y: point.y * yScale })),
+    elbowWaypoints: element.elbowWaypoints?.map(point => ({ x: point.x * xScale, y: point.y * yScale })),
   }));
   return reflowArrowBindings(scene, resizedScene);
 }

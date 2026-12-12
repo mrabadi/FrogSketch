@@ -7,12 +7,12 @@ FrogSketch is a local drawing editor for the OfficeZoo suite. Create diagrams in
 Install the amd64 package from the directory containing the download.
 
 ```sh
-sudo apt install ./frogsketch_0.4.0_amd64.deb
+sudo apt install ./frogsketch_0.5.0_amd64.deb
 ```
 
 Launch **FrogSketch** from the applications menu or open an `.rbbt` file from the file manager.
 
-For a per-user or portable install, extract `frogsketch-0.4.0-linux-x64.tar.gz`. Run `./frogsketch` from the extracted directory. Run `./install-user.sh` there to add a desktop launcher and file association for your account.
+For a per-user or portable install, extract `frogsketch-0.5.0-linux-x64.tar.gz`. Run `./frogsketch` from the extracted directory. Run `./install-user.sh` there to add a desktop launcher and file association for your account.
 
 ## Work with drawings
 
@@ -20,7 +20,7 @@ For a per-user or portable install, extract `frogsketch-0.4.0-linux-x64.tar.gz`.
 - Double-click a shape or arrow to add or edit its label. Use **Q** to keep the selected drawing tool active. Click successive points to make a connector and press **Enter** to finish. Click a line's starting point again to close a fillable outline.
 - New canvases start in **Professional**, with Helvetica, clean strokes, and elbow connectors. **Sketch** uses Excalifont, rough strokes, and rounded connectors. Both modes offer named font sizes and the same color families.
 - Hover near a shape with the Arrow tool to see anchor points. Connect near a point to snap to it, or attach elsewhere on the outline.
-- Select an elbow arrow and drag a segment midpoint to move its bend. Drag the endpoint handles to change attachments.
+- Select an elbow arrow and drag a segment midpoint to move its bend. Drag an endpoint to change its attachment. Unpinned elbows reroute when connected shapes move. Drag an endpoint, segment, or connected shape close to alignment to snap the elbow straight.
 - **Convert** previews either style for the selection or entire drawing. The conversion keeps arrowhead placement, fill presence, geometry, and bindings. Undo restores the original styling.
 - **Copy Image** or **Ctrl+Shift+C** copies the selection or full drawing as PNG. **Export** offers PNG, SVG, and PDF with a preview, padding, and transparent or canvas-colored backgrounds.
 - **Open** accepts `.rbbt`, editable `.excalidraw` or legacy scene JSON, and supported PNG or SVG files with embedded editable drawings. **Save As** offers `.rbbt` and editable Excalidraw interchange.

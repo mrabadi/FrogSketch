@@ -38,6 +38,28 @@ function point(value: unknown): Point {
   return { x: finite(data.x), y: finite(data.y) };
 }
 
+function readElbowWaypoints(data: RecordData): Point[] | undefined {
+  if (Array.isArray(data.elbowWaypoints)) return data.elbowWaypoints.map(point);
+  if (!data.elbowed || !Array.isArray(data.fixedSegments)) return;
+  const anchors = data.fixedSegments.map(record)
+    .filter(segment => Array.isArray(segment.start) && Array.isArray(segment.end))
+    .sort((first, second) => finite(first.index) - finite(second.index))
+    .flatMap(segment => [point(segment.start), point(segment.end)]);
+  return anchors.length ? anchors.filter((anchor, index) => !index ||
+    anchor.x !== anchors[index - 1].x || anchor.y !== anchors[index - 1].y) : undefined;
+}
+
+function legacyFixedSegments(element: SceneElement) {
+  const { points, elbowWaypoints } = element;
+  if (element.style.arrowStyle !== 'elbow' || !elbowWaypoints?.length || !points) return null;
+  const pinned = new Set(elbowWaypoints.map(({ x, y }) => x + ',' + y));
+  return points.slice(1).flatMap((end, index) => {
+    const start = points[index];
+    if (!pinned.has(start.x + ',' + start.y) || !pinned.has(end.x + ',' + end.y)) return [];
+    return [{ index: index + 1, start: [start.x, start.y], end: [end.x, end.y] }];
+  });
+}
+
 function head(value: unknown): Head {
   return heads.has(value as Head) ? value as Head : 'none';
 }
@@ -98,6 +120,7 @@ function readElement(input: unknown, mode: Mode, legacy: boolean): SceneElement 
     verticalAlign: data.verticalAlign === 'top' || data.verticalAlign === 'middle' || data.verticalAlign === 'bottom'
       ? data.verticalAlign : undefined,
     points: Array.isArray(data.points) ? data.points.map(point) : undefined,
+    elbowWaypoints: kind === 'arrow' ? readElbowWaypoints(data) : undefined,
     pressures: Array.isArray(data.pressures) ? data.pressures.map((value) => finite(value, 0.5)) : undefined,
     locked: data.locked === true || undefined,
     startBinding: binding(data.startBinding),
@@ -214,6 +237,10 @@ function legacyElement(element: SceneElement, index: number, boundElements: Arra
     startArrowhead: style.startHead === 'none' ? null : style.startHead,
     endArrowhead: style.endHead === 'none' ? null : style.endHead,
     elbowed: style.arrowStyle === 'elbow',
+    ...(element.kind === 'arrow' && {
+      elbowWaypoints: element.elbowWaypoints,
+      fixedSegments: legacyFixedSegments(element),
+    }),
     roundness: style.arrowStyle === 'round' ? { type: 2 } : null,
   };
   if (element.kind === 'image') return { ...common, fileId: element.fileId ?? null,

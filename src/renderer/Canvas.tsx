@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent, WheelEvent } from 'react';
-import { boundsOf, centerOf, connectorPorts, elbowPoints, findConnectorAnchor, hitTest, isClosedLine, makeElement, modeStyle, moveConnectorEnds, moveElements, rotated, routeBoundArrow, selectedElements } from '../core/scene';
+import { boundsOf, centerOf, connectorOutward, connectorPorts, elbowPoints, findConnectorAnchor, hitTest, isClosedLine, makeElement, modeStyle, moveConnectorEnds, moveElements, rotated, routeBoundArrow, selectedElements } from '../core/scene';
 import type { Bounds, ConnectorAnchor, Point, Scene, SceneElement, Style } from '../core/scene';
-import { routeAnchoredElbow } from '../core/connectorRouting';
+import { simplifyElbowPath } from '../core/connectorRouting';
+import { elbowSnapPixels, snapElbowEndpoint, snapElbowMovement } from '../core/elbowSnapping';
 import { matchSpacingGaps, type GapGuide } from '../core/gapSnap';
 import { SceneArtwork } from './Diagram';
 import { acceptsLabel } from './editorText';
@@ -82,15 +83,40 @@ function absolutePoints(element: SceneElement): Point[] {
   return (element.points ?? []).map(point => ({ x: element.x + point.x, y: element.y + point.y }));
 }
 
-function withLinearPoints(element: SceneElement, points: Point[]): SceneElement {
+function absoluteElbowWaypoints(element: SceneElement): Point[] {
+  return (element.elbowWaypoints ?? []).map(point => ({ x: element.x + point.x, y: element.y + point.y }));
+}
+
+function withLinearPoints(element: SceneElement, points: Point[], waypoints = absoluteElbowWaypoints(element)): SceneElement {
   const box = pointExtent(points);
   const pivot = centerOf(box);
   const corrected = element.angle ? rotated(pivot, centerOf(element), element.angle) : pivot;
+  const relative = (point: Point) => ({ x: point.x - box.x, y: point.y - box.y });
   return {
     ...element, ...box,
     x: box.x + corrected.x - pivot.x,
     y: box.y + corrected.y - pivot.y,
-    points: points.map(point => ({ x: point.x - box.x, y: point.y - box.y })),
+    points: points.map(relative),
+    elbowWaypoints: waypoints.length ? waypoints.map(relative) : undefined,
+  };
+}
+
+function bindingAt(anchor: ConnectorAnchor | undefined, elbow: boolean, previous?: SceneElement['startBinding']): SceneElement['startBinding'] {
+  if (!anchor) return;
+  const shape = anchor.element;
+  const prior = previous?.elementId === shape.id ? previous : undefined;
+  if (!elbow) return prior ?? { elementId: shape.id };
+  const local = rotated(anchor.point, centerOf(shape), -shape.angle);
+  const ratio = (offset: number, size: number) => {
+    const value = offset / Math.max(size, 1);
+    return Math.abs(value - 0.5) < 0.0001 ? 0.5001 : value;
+  };
+  return {
+    ...prior,
+    elementId: shape.id,
+    focus: 0,
+    gap: 0,
+    fixedPoint: [ratio(local.x - shape.x, shape.width), ratio(local.y - shape.y, shape.height)],
   };
 }
 
@@ -210,22 +236,26 @@ export function Canvas({ scene, tool, temporaryPan, selection, onSelect, onCommi
     const points = [...active.points];
     const last = points.length - 1;
     const arrow = active.tool === 'arrow';
-    const start = arrow && bind ? findConnectorAnchor(scene, startProbe, viewport.zoom, points[1]) : undefined;
-    const target = arrow && bind ? findConnectorAnchor(scene, endProbe, viewport.zoom, points[last - 1], start?.element.id) : undefined;
+    const style = creationStyle(active.tool);
+    const probe = { arrowStyle: style.arrowStyle };
+    const start = arrow && bind ? findConnectorAnchor(scene, startProbe, viewport.zoom, points[1], undefined, probe) : undefined;
+    const target = arrow && bind ? findConnectorAnchor(scene, endProbe, viewport.zoom, points[last - 1], start?.element.id, probe) : undefined;
     if (start) points[0] = start.point;
     if (target) points[last] = target.point;
 
-    const style = creationStyle(active.tool);
-    const route = arrow && style.arrowStyle === 'elbow' ? routeAnchoredElbow(points, start?.outward, target?.outward) : points;
-    const box = pointExtent(route);
+    const elbow = arrow && style.arrowStyle === 'elbow';
+    if (elbow && last === 1 && !target) points[last] = snapElbowEndpoint(points[last], points[0], elbowSnapPixels / viewport.zoom, undefined, start?.outward);
+    const box = pointExtent(points);
+    const relative = ({ x, y }: Point) => ({ x: x - box.x, y: y - box.y });
     const element = makeElement(active.tool, scene.mode, box, {
       id: active.id, style,
-      startBinding: start ? { elementId: start.element.id } : undefined,
-      endBinding: target ? { elementId: target.element.id } : undefined,
-      frameId: frameFor(box)?.id,
-      points: route.map(point => ({ x: point.x - box.x, y: point.y - box.y })),
+      startBinding: bindingAt(start, elbow),
+      endBinding: bindingAt(target, elbow),
+      points: points.map(relative),
+      elbowWaypoints: elbow && last > 1 ? points.slice(1, -1).map(relative) : undefined,
     });
-    return { element, target };
+    const routed = elbow ? withLinearPoints(element, absolutePoints({ ...element, points: routeBoundArrow(scene, element) })) : element;
+    return { element: { ...routed, frameId: frameFor(routed)?.id }, target };
   }
 
   function previewConnector(active: ConnectorDraft, extra?: Point, bind = true) {
@@ -233,7 +263,8 @@ export function Canvas({ scene, tool, temporaryPan, selection, onSelect, onCommi
     const points = extra && last && !matches(last, extra) ? [...active.points, extra] : active.points;
     if (points.length < 2) {
       setPreview(null);
-      setAnchorHint(active.tool === 'arrow' && bind && last ? findConnectorAnchor(scene, last, viewport.zoom) : undefined);
+      setAnchorHint(active.tool === 'arrow' && bind && last
+        ? findConnectorAnchor(scene, last, viewport.zoom, undefined, undefined, { arrowStyle: creationStyle('arrow').arrowStyle }) : undefined);
       return;
     }
     const { element, target } = connectorElement({ ...active, points: points.map(snapped) }, bind, points[0], points.at(-1)!);
@@ -312,7 +343,8 @@ export function Canvas({ scene, tool, temporaryPan, selection, onSelect, onCommi
   function movement(active: Extract<Gesture, { type: 'move' }>, at: Point): { delta: Point; guides: GapGuide[] } {
     const delta = snapped({ x: at.x - active.start.x, y: at.y - active.start.y });
     const guides: GapGuide[] = [];
-    if (!objectSnap) return { delta, guides };
+    const alignArrows = (offset: Point) => snapElbowMovement(active.scene, active.ids, offset, elbowSnapPixels / viewport.zoom);
+    if (!objectSnap) return { delta: alignArrows(delta), guides };
     const chosen = selectedElements(active.scene, active.ids);
     const moving = boundsOf(chosen);
     if (!moving) return { delta, guides };
@@ -350,7 +382,7 @@ export function Canvas({ scene, tool, temporaryPan, selection, onSelect, onCommi
         guides.push(...matches.y.guides);
       }
     }
-    return { delta: { x: delta.x + correctionX, y: delta.y + correctionY }, guides };
+    return { delta: alignArrows({ x: delta.x + correctionX, y: delta.y + correctionY }), guides };
   }
 
   function updateLine(element: SceneElement): Scene {
@@ -366,7 +398,10 @@ export function Canvas({ scene, tool, temporaryPan, selection, onSelect, onCommi
     const forward = segmentAxis(first, last);
     const across = forward === 'x' ? 'y' : 'x';
     const delta = rotated({ x: at.x - start.x, y: at.y - start.y }, { x: 0, y: 0 }, -element.angle);
-    const track = snapped({ ...first, [across]: first[across] + delta[across] })[across];
+    const proposed = snapped({ ...first, [across]: first[across] + delta[across] })[across];
+    const adjacent = [(points[index - 1] ?? first)[across], (points[index + 2] ?? last)[across]];
+    const nearest = Math.abs(adjacent[0] - proposed) <= Math.abs(adjacent[1] - proposed) ? adjacent[0] : adjacent[1];
+    const track = Math.abs(proposed - nearest) <= elbowSnapPixels / viewport.zoom ? nearest : proposed;
     if (track === first[across] && track === last[across]) return scene;
     const movedFirst = { ...first, [across]: track };
     const movedLast = { ...last, [across]: track };
@@ -383,9 +418,11 @@ export function Canvas({ scene, tool, temporaryPan, selection, onSelect, onCommi
       movedLast[forward] -= lead;
       after.push({ ...last, [forward]: movedLast[forward] }, last);
     }
-    const route = elbowPoints([...before, movedFirst, movedLast, ...after])
-      .filter((point, offset, path) => offset === 0 || !matches(point, path[offset - 1]));
-    return updateLine(withLinearPoints(element, route));
+    const route = simplifyElbowPath(elbowPoints([...before, movedFirst, movedLast, ...after]));
+    const retained = absoluteElbowWaypoints(element).filter(point => !matches(point, first) && !matches(point, last));
+    const pins = [...retained, movedFirst, movedLast];
+    const waypoints = route.slice(1, -1).filter(point => pins.some(pin => matches(point, pin)));
+    return updateLine(withLinearPoints(element, route, waypoints));
   }
 
   function moveLinePoint(active: Extract<Gesture, { type: 'point' }>, at: Point, bind = true) {
@@ -397,20 +434,29 @@ export function Canvas({ scene, tool, temporaryPan, selection, onSelect, onCommi
     const existingOpposite = index === 0 ? element.endBinding : element.startBinding;
     const neighbor = points[index === 0 ? 1 : last - 1];
     const toward = neighbor && rotated(neighbor, centerOf(element), element.angle);
-    const anchor = arrow && bind && endpoint ? findConnectorAnchor(scene, at, viewport.zoom, toward, existingOpposite?.elementId) : undefined;
+    const anchor = arrow && bind && endpoint
+      ? findConnectorAnchor(scene, at, viewport.zoom, toward, existingOpposite?.elementId, { arrowStyle: element.style.arrowStyle }) : undefined;
     const target = anchor?.point ?? snapped(at);
-    const position = element.angle ? rotated(target, centerOf(element), -element.angle) : target;
+    const local = element.angle ? rotated(target, centerOf(element), -element.angle) : target;
     const original = points[index];
     if (!original) return { next: scene, anchor: undefined };
     const elbow = arrow && element.style.arrowStyle === 'elbow';
+    let position = local;
+    if (elbow && endpoint && !anchor && !element.elbowWaypoints?.length) {
+      const opposite = points[index === 0 ? last : 0];
+      const shape = existingOpposite && scene.elements.find(item => item.id === existingOpposite.elementId);
+      const normal = shape && connectorOutward(shape, rotated(opposite, centerOf(element), element.angle));
+      const outward = normal && rotated(normal, { x: 0, y: 0 }, -element.angle);
+      position = snapElbowEndpoint(local, opposite, elbowSnapPixels / viewport.zoom, undefined, outward);
+    }
     if (arrow && endpoint) {
-      const binding = anchor && { elementId: anchor.element.id };
-      const keepMetadata = (previous: SceneElement['startBinding']) => previous && previous.elementId === binding?.elementId ? previous : binding;
-      const route = moveConnectorEnds(points, index === 0 ? position : undefined, index === last ? position : undefined, elbow);
+      const route = elbow ? [
+        index === 0 ? position : points[0], ...absoluteElbowWaypoints(element), index === last ? position : points[last],
+      ] : moveConnectorEnds(points, index === 0 ? position : undefined, index === last ? position : undefined);
       const updated = {
         ...withLinearPoints(element, route),
-        startBinding: index === 0 ? keepMetadata(element.startBinding) : element.startBinding,
-        endBinding: index === last ? keepMetadata(element.endBinding) : element.endBinding,
+        startBinding: index === 0 ? bindingAt(anchor, elbow, element.startBinding) : element.startBinding,
+        endBinding: index === last ? bindingAt(anchor, elbow, element.endBinding) : element.endBinding,
       };
       const rerouted = elbow ? withLinearPoints(updated, absolutePoints({ ...updated, points: routeBoundArrow(scene, updated) })) : updated;
       return { next: updateLine(rerouted), anchor };
@@ -522,7 +568,11 @@ export function Canvas({ scene, tool, temporaryPan, selection, onSelect, onCommi
     const bind = !event.ctrlKey && !event.metaKey;
     if (!active) {
       if (provisional && !temporaryPan) previewConnector(provisional, current, bind);
-      else if (tool === 'arrow' && bind && !temporaryPan && !readOnly) setAnchorHint(findConnectorAnchor(scene, current, viewport.zoom));
+      else if (tool === 'arrow' && bind && !temporaryPan && !readOnly) {
+        setAnchorHint(findConnectorAnchor(scene, current, viewport.zoom, undefined, undefined, {
+          arrowStyle: creationStyle('arrow').arrowStyle, hover: true,
+        }));
+      }
       else setAnchorHint(undefined);
       return;
     }

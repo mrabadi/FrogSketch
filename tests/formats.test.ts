@@ -46,6 +46,22 @@ test('Editable legacy and native round trips keep relationships, fonts, asset by
   assert.equal(saved.files.asset.created, 123);
 });
 
+test('an authored elbow segment stays pinned through the Excalidraw and FrogSketch formats', async () => {
+  const encoder = new TextEncoder();
+  const fixedSegments = [{ index: 2, start: [40, 0], end: [40, 50] }];
+  const arrow = {
+    type: 'arrow', id: 'elbow', x: 120, y: 70, width: 180, height: 50, elbowed: true,
+    points: [[0, 0], [40, 0], [40, 50], [180, 50]], fixedSegments,
+  };
+  const imported = await files.decodeDrawing(encoder.encode(JSON.stringify({ ...fullScene, elements: [arrow] })), 'pinned.excalidraw');
+  const expected = [{ x: 40, y: 0 }, { x: 40, y: 50 }];
+  assert.deepEqual(imported.elements[0].elbowWaypoints, expected);
+  const native = await files.decodeDrawing(encoder.encode(files.encodeDrawing(imported, 'rbbt')), 'pinned.rbbt');
+  assert.deepEqual(native.elements[0].elbowWaypoints, expected);
+  const exported = JSON.parse(files.encodeDrawing(native, 'excalidraw'));
+  assert.deepEqual(exported.elements[0].fixedSegments, fixedSegments);
+});
+
 test('Legacy raw editable PNG metadata preserves Unicode text', async () => {
   const encoder = new TextEncoder();
   const signature = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);

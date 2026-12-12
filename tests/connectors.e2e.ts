@@ -35,6 +35,91 @@ async function endpoints(path: Locator) {
   });
 }
 
+async function dragOnCanvas(page: Page, from: [number, number], to: [number, number]) {
+  const canvas = (await page.getByRole('application', { name: 'Drawing canvas' }).boundingBox())!;
+  await page.mouse.move(canvas.x + from[0], canvas.y + from[1]);
+  await page.mouse.down();
+  await page.mouse.move(canvas.x + to[0], canvas.y + to[1], { steps: 6 });
+  await page.mouse.up();
+}
+
+test('moving a diamond and rebinding its elbow to the opposite port clears the old route', async () => {
+  await withEditor(async (page, app, profile) => {
+    await page.setViewportSize({ width: 1100, height: 850 });
+    const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+    const tool = (name: string) => page.getByRole('button', { name, exact: true });
+    await tool('Rectangle').click();
+    await page.getByRole('group', { name: 'Stroke width', exact: true }).waitFor();
+    await dragOnCanvas(page, [340, 130], [520, 310]);
+    await tool('Diamond').click();
+    await dragOnCanvas(page, [655, 145], [875, 295]);
+    await tool('Arrow').click();
+    await dragOnCanvas(page, [529, 220], [646, 220]);
+    const arrow = canvas.locator('[data-kind=arrow] path').first();
+    const attached = await endpoints(arrow);
+    assert.deepEqual(attached, { start: { x: 525, y: 220 }, end: { x: 650, y: 220 } });
+
+    await dragOnCanvas(page, [765, 220], [420, 550]);
+    assert.deepEqual((await endpoints(arrow)).end, { x: 305, y: 550 });
+    const departure = await arrow.evaluate(item => {
+      const path = item as SVGPathElement;
+      const hit = path.getPointAtLength(10).matrixTransform(path.getScreenCTM()!);
+      return { x: hit.x, y: hit.y };
+    });
+    await page.mouse.click(departure.x, departure.y);
+    await canvas.locator('[data-point-index]').last().waitFor();
+    await dragOnCanvas(page, [305, 550], [538, 550]);
+    const route = await arrow.evaluate(item => {
+      const path = item as SVGPathElement;
+      const matrix = path.getCTM()!;
+      return [...(path.getAttribute('d') ?? '').matchAll(/[ML](-?[\d.]+),(-?[\d.]+)/g)].map(match => {
+        const world = new DOMPoint(Number(match[1]), Number(match[2])).matrixTransform(matrix);
+        return { x: world.x, y: world.y };
+      });
+    });
+    assert.equal(route.length, 4, 'The side-to-side elbow should have exactly two turns');
+    assert.deepEqual(route[0], attached.start);
+    assert.deepEqual(route[3], { x: 535, y: 550 });
+    assert.ok(route[1].x > 535 && route[1].x === route[2].x && route[1].y === 220 && route[2].y === 550,
+      'The connector must stay to the right of both shapes');
+
+    const filename = path.join(profile, 'Rebound elbow.excalidraw');
+    await app.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+    }, filename);
+    await tool('File').click();
+    await page.getByRole('menuitem', { name: 'Save as Excalidraw…', exact: true }).click();
+    await page.getByText('Saved Rebound elbow.excalidraw', { exact: true }).waitFor();
+    const saved = JSON.parse(await readFile(filename, 'utf8'));
+    const savedArrow = saved.elements.find((element: { type: string }) => element.type === 'arrow');
+    assert.ok(savedArrow.startBinding.fixedPoint?.[0] > 1, 'The source keeps its right-side binding in Excalidraw');
+    assert.ok(savedArrow.endBinding.fixedPoint?.[0] > 1, 'The saved binding reflects the new right-side port');
+  });
+});
+
+test('a connected shape snaps into alignment when dragged within a few pixels of a straight elbow', async () => {
+  await withEditor(async page => {
+    await page.setViewportSize({ width: 1050, height: 740 });
+    const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+    const tool = (name: string) => page.getByRole('button', { name: name, exact: true });
+    await tool('Rectangle').click();
+    await page.getByRole('group', { name: 'Stroke width', exact: true }).waitFor();
+    await dragOnCanvas(page, [315, 150], [450, 250]);
+    await tool('Rectangle').click();
+    await dragOnCanvas(page, [650, 220], [795, 320]);
+    await tool('Arrow').click();
+    await dragOnCanvas(page, [458, 200], [643, 270]);
+    const arrow = canvas.locator('[data-kind=arrow] path').first();
+    const before = await endpoints(arrow);
+    assert.deepEqual(before, { start: { x: 455, y: 200 }, end: { x: 645, y: 270 } });
+    await dragOnCanvas(page, [725, 270], [725, 203]);
+    assert.deepEqual(await endpoints(arrow), { start: before.start, end: { x: 645, y: 200 } });
+    assert.equal((await arrow.getAttribute('d'))?.match(/L/g)?.length, 1);
+    await page.keyboard.press('Control+z');
+    assert.deepEqual(await endpoints(arrow), before);
+  });
+});
+
 test('hover exposes four ports and prefers a nearby one while keeping free edge attachment', async () => {
   await withEditor(async page => {
     await page.setViewportSize({ width: 1050, height: 740 });
@@ -73,7 +158,39 @@ test('hover exposes four ports and prefers a nearby one while keeping free edge 
     await page.mouse.move(x + 538, y + 295, { steps: 5 });
     await page.mouse.up();
     const free = (await endpoints(canvas.locator('[data-kind=arrow]').last().locator('path').first())).end;
-    assert.ok(Math.abs(free.x - 545) < 1 && Math.abs(free.y - 295) < 1);
+    assert.ok(Math.abs(free.x - 538) < 1 && Math.abs(free.y - 295) < 1);
+  });
+});
+
+test('arrow hover and both attachment ends agree at the visible edge of the proximity band', async () => {
+  await withEditor(async page => {
+    await page.setViewportSize({ width: 1100, height: 800 });
+    const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+    const box = (await canvas.boundingBox())!;
+    const tool = (name: string) => page.getByRole('button', { name, exact: true });
+    await tool('Rectangle').click();
+    await page.getByRole('group', { name: 'Stroke width', exact: true }).waitFor();
+    await dragOnCanvas(page, [330, 130], [490, 290]);
+    await tool('Rectangle').click();
+    await dragOnCanvas(page, [680, 130], [840, 290]);
+    await tool('Arrow').click();
+
+    const ports = canvas.locator('[data-anchor-port]');
+    await page.mouse.move(box.x + 521, box.y + 210);
+    await ports.first().waitFor();
+    await page.mouse.move(box.x + 522, box.y + 210);
+    await ports.first().waitFor({ state: 'detached' });
+    await page.mouse.move(box.x + 458, box.y + 210);
+    await ports.first().waitFor({ state: 'detached' });
+
+    await dragOnCanvas(page, [521, 210], [649, 210]);
+    const arrows = canvas.locator('[data-kind=arrow] path');
+    assert.deepEqual(await endpoints(arrows.first()), { start: { x: 495, y: 210 }, end: { x: 675, y: 210 } });
+    await tool('Arrow').click();
+    await dragOnCanvas(page, [522, 220], [648, 220]);
+    assert.deepEqual(await endpoints(canvas.locator('[data-kind=arrow]').last().locator('path').first()), {
+      start: { x: 522, y: 220 }, end: { x: 648, y: 220 },
+    });
   });
 });
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as connectors from '../src/core/connectorRouting';
-import type { Point } from '../src/core/scene';
+import { emptyScene, makeElement, moveElements, routeBoundArrow, type Bounds, type Point } from '../src/core/scene';
 
 function heading(from: Point, to: Point): Point {
   return { x: Math.sign(to.x - from.x), y: Math.sign(to.y - from.y) };
@@ -55,4 +55,96 @@ test('an unbound elbow retains balanced midpoint routing', () => {
   assert.deepEqual(connectors.routeAnchoredElbow([{ x: 0, y: 0 }, { x: 20, y: 40 }]), [
     { x: 0, y: 0 }, { x: 0, y: 20 }, { x: 20, y: 20 }, { x: 20, y: 40 },
   ]);
+});
+
+function expectSimple(points: readonly Point[]) {
+  expectOrthogonal(points);
+  for (let index = 2; index < points.length; index++) {
+    const before = heading(points[index - 2], points[index - 1]);
+    const after = heading(points[index - 1], points[index]);
+    assert.ok(before.x * after.x + before.y * after.y >= 0, 'A bend cannot double back');
+    for (let other = 1; other < index - 1; other++) {
+      const a = points[index - 1];
+      const b = points[index];
+      const c = points[other - 1];
+      const d = points[other];
+      assert.ok(Math.max(Math.min(a.x, b.x), Math.min(c.x, d.x)) > Math.min(Math.max(a.x, b.x), Math.max(c.x, d.x)) ||
+        Math.max(Math.min(a.y, b.y), Math.min(c.y, d.y)) > Math.min(Math.max(a.y, b.y), Math.max(c.y, d.y)),
+      'Nonadjacent segments cannot touch');
+    }
+  }
+}
+
+function expectOutside(points: readonly Point[], box: Bounds) {
+  for (let index = 1; index < points.length; index++) {
+    const a = points[index - 1];
+    const b = points[index];
+    assert.ok(Math.max(a.x, b.x) <= box.x || Math.min(a.x, b.x) >= box.x + box.width ||
+      Math.max(a.y, b.y) <= box.y || Math.min(a.y, b.y) >= box.y + box.height,
+    'The route cannot enter either bound shape');
+  }
+}
+
+test('outward-facing ports on reversed shapes route around both outlines', () => {
+  const startBounds = { x: 400, y: 50, width: 150, height: 110 };
+  const endBounds = { x: 40, y: 60, width: 170, height: 90 };
+  const start = { x: 555, y: 105 };
+  const end = { x: 35, y: 105 };
+  const route = connectors.routeAnchoredElbow([start, end], { x: 1, y: 0 }, { x: -1, y: 0 }, { startBounds, endBounds });
+  expectSimple(route);
+  expectOutside(route, startBounds);
+  expectOutside(route, endBounds);
+  assert.deepEqual(heading(route[0], route[1]), { x: 1, y: 0 });
+  assert.deepEqual(heading(route.at(-2)!, end), { x: 1, y: 0 });
+});
+
+test('moving the diamond below the box and rebinding on the right discards stale elbow bends', () => {
+  const scene = emptyScene();
+  const box = makeElement('rectangle', scene.mode, { x: 301, y: 79, width: 223, height: 223 });
+  const diamond = makeElement('diamond', scene.mode, { x: 710, y: 96, width: 278, height: 188 });
+  const start = { x: 529, y: 190.5 };
+  const arrow = makeElement('arrow', scene.mode, { x: 0, y: 0, width: 1000, height: 700 }, {
+    points: [start, { x: 604, y: start.y }, { x: 604, y: 190 }, { x: 705, y: 190 }],
+    startBinding: { elementId: box.id }, endBinding: { elementId: diamond.id },
+  });
+  const moved = moveElements({ ...scene, elements: [box, diamond, arrow] }, new Set([diamond.id]), { x: -449, y: 350 });
+  const movedArrow = moved.elements[2];
+  const movedDiamond = moved.elements[1];
+  expectSimple(movedArrow.points!);
+  expectOutside(movedArrow.points!, box);
+  expectOutside(movedArrow.points!, movedDiamond);
+
+  const end = { x: 544, y: 540 };
+  const oldBends = movedArrow.points!.slice(0, -1);
+  const route = routeBoundArrow(moved, { ...movedArrow, points: [...oldBends, end] });
+  expectSimple(route);
+  expectOutside(route, box);
+  expectOutside(route, movedDiamond);
+  assert.deepEqual(route[0], start);
+  assert.deepEqual(route.at(-1), end);
+  assert.equal(route.length, 4);
+  assert.deepEqual(heading(route[0], route[1]), { x: 1, y: 0 });
+  assert.deepEqual(heading(route.at(-2)!, end), { x: -1, y: 0 });
+});
+
+test('route reflow preserves a manually placed segment and discards only generated bends', () => {
+  const scene = emptyScene();
+  const box = makeElement('rectangle', scene.mode, { x: 10, y: 10, width: 110, height: 100 });
+  const diamond = makeElement('diamond', scene.mode, { x: 360, y: 160, width: 120, height: 120 });
+  const start = { x: 125, y: 60 };
+  const first = { x: 230, y: 50 };
+  const second = { x: 230, y: 145 };
+  const end = { x: 355, y: 220 };
+  const arrow = makeElement('arrow', scene.mode, { x: 0, y: 0, width: 500, height: 300 }, {
+    points: [start, { x: 180, y: 60 }, { x: 180, y: 50 }, first, second,
+      { x: 270, y: 145 }, { x: 270, y: 220 }, end],
+    elbowWaypoints: [first, second],
+    startBinding: { elementId: box.id }, endBinding: { elementId: diamond.id },
+  });
+  const moved = moveElements({ ...scene, elements: [box, diamond, arrow] }, new Set([diamond.id]), { x: 105, y: 100 });
+  const route = moved.elements[2].points!;
+  expectSimple(route);
+  assert.ok(route.indexOf(first) > 0);
+  assert.strictEqual(route[route.indexOf(first) + 1], second);
+  assert.ok(!route.some(({ x }) => x === 180 || x === 270), 'Only authored bends survive');
 });

@@ -323,3 +323,45 @@ test('dragging a selected elbow segment repositions the bend without moving its 
   await page.keyboard.press('Control+Shift+z');
   assert.equal(await stroke.getAttribute('d'), moved);
 }));
+
+test('an elbow endpoint snaps straight when dragged close to the opposite endpoint’s axis', () => withEditor(async page => {
+  const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+  await page.getByRole('button', { name: 'Arrow', exact: true }).click();
+  await page.getByRole('group', { name: 'Arrow type', exact: true }).waitFor();
+  await drag(page, 330, 200, 240, 55);
+  const path = canvas.locator('[data-kind=arrow] g[stroke] > path').first();
+  assert.equal(await path.getAttribute('d'), 'M0,0L120,0L120,55L240,55');
+  const end = (await canvas.locator('[data-point-index]').last().boundingBox())!;
+  const x = end.x + end.width / 2;
+  const y = end.y + end.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y - 52, { steps: 7 });
+  assert.equal(await path.getAttribute('d'), 'M0,0L240,0');
+  await page.mouse.up();
+  assert.equal(await path.getAttribute('d'), 'M0,0L240,0');
+}));
+
+test('moving a dogleg’s middle segment back near its endpoint track straightens it', () => withEditor(async page => {
+  const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+  await page.getByRole('button', { name: 'Arrow', exact: true }).click();
+  await page.getByRole('group', { name: 'Arrow type', exact: true }).waitFor();
+  await drag(page, 330, 200, 240, 0);
+  const path = canvas.locator('[data-kind=arrow] g[stroke] > path').first();
+  const segments = canvas.locator('[data-elbow-segment]');
+  async function moveSegment(index: number, dy: number) {
+    const box = (await segments.nth(index).boundingBox())!;
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y + dy, { steps: 5 });
+    await page.mouse.up();
+  }
+  await moveSegment(0, 30);
+  assert.equal(await path.getAttribute('d'), 'M0,0L24,0L24,30L216,30L216,0L240,0');
+  await moveSegment(2, -27);
+  assert.equal(await path.getAttribute('d'), 'M0,0L240,0');
+  await page.keyboard.press('Control+z');
+  assert.equal(await path.getAttribute('d'), 'M0,0L24,0L24,30L216,30L216,0L240,0');
+}));

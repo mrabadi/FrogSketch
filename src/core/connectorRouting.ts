@@ -1,4 +1,13 @@
-import type { Point } from './scene';
+import type { Bounds, Point } from './scene';
+
+type EndpointBounds = { startBounds?: Bounds; endBounds?: Bounds };
+type Rectangle = { left: number; right: number; top: number; bottom: number };
+type Direction = 0 | 1 | 2 | 3;
+type Step = { column: number; row: number; heading?: Direction; cost: number; previous?: Step };
+type Terminal = { point: Point; exit: Point; heading?: Direction };
+
+const directions = [{ x: 1, y: 0 }, { x: 0, y: 1 }, { x: -1, y: 0 }, { x: 0, y: -1 }];
+const turnCost = 18;
 
 const samePoint = (a: Point, b: Point) => a.x === b.x && a.y === b.y;
 
@@ -34,7 +43,7 @@ function turn(a: Point, b: Point, c: Point): number {
   return (b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y);
 }
 
-function simplify(points: readonly Point[]): Point[] {
+export function simplifyElbowPath(points: readonly Point[]): Point[] {
   const route: Point[] = [];
   for (const point of points) {
     const last = route.at(-1);
@@ -89,7 +98,7 @@ function routeLeg(first: Point, last: Point, start?: Point, end?: Point): Point[
   let best: Point[] | undefined;
   let bestLength = Infinity;
   for (const option of options) {
-    const route = simplify(option);
+    const route = simplifyElbowPath(option);
     if (!leavesPort(first, route[1], start, lead) ||
         !leavesPort(last, route[route.length - 2], end, lead) || !simple(route)) continue;
     const length = route.slice(1).reduce((total, point, index) =>
@@ -99,18 +108,141 @@ function routeLeg(first: Point, last: Point, start?: Point, end?: Point): Point[
       bestLength = length;
     }
   }
-  return best ?? simplify([first, ...midpointElbow(startExit, endExit), last]);
+  return best ?? simplifyElbowPath([first, ...midpointElbow(startExit, endExit), last]);
 }
 
-export function routeAnchoredElbow(points: readonly Point[], start?: Point, end?: Point): Point[] {
+function obstacle(bounds: Bounds | undefined, padding: number): Rectangle | undefined {
+  if (!bounds) return undefined;
+  return {
+    left: bounds.x - padding, right: bounds.x + bounds.width + padding,
+    top: bounds.y - padding, bottom: bounds.y + bounds.height + padding,
+  };
+}
+
+function blocks(first: Point, last: Point, box: Rectangle) {
+  return Math.max(first.x, last.x) > box.left && Math.min(first.x, last.x) < box.right &&
+    Math.max(first.y, last.y) > box.top && Math.min(first.y, last.y) < box.bottom;
+}
+
+function exitPoint(port: Point, normal: Point | undefined, box: Rectangle | undefined, lead: number) {
+  const exit = fromPort(port, lead, normal);
+  if (!normal || !box) return exit;
+  return normal.x ? { x: normal.x > 0 ? Math.max(exit.x, box.right) : Math.min(exit.x, box.left), y: exit.y } :
+    { x: exit.x, y: normal.y > 0 ? Math.max(exit.y, box.bottom) : Math.min(exit.y, box.top) };
+}
+
+function heading(normal?: Point): Direction | undefined {
+  if (!normal) return undefined;
+  return directions.findIndex(direction => samePoint(direction, normal)) as Direction;
+}
+
+function movement(from: Point, to: Point): Direction | undefined {
+  if (samePoint(from, to) || (from.x !== to.x && from.y !== to.y)) return undefined;
+  return heading({ x: Math.sign(to.x - from.x), y: Math.sign(to.y - from.y) });
+}
+
+function reverse(direction: Direction): Direction {
+  return ((direction + 2) % 4) as Direction;
+}
+
+function lanes(first: number, last: number, edges: number[], margin: number) {
+  const values = [first, last, ...edges];
+  return [...new Set([...values, (first + last) / 2, Math.min(...values) - margin, Math.max(...values) + margin])]
+    .sort((a, b) => a - b);
+}
+
+function alongGrid(start: Terminal, end: Terminal, obstacles: Rectangle[], margin: number): Point[] | undefined {
+  const { point: first, exit: startExit, heading: startHeading } = start;
+  const { point: last, exit: endExit, heading: endHeading } = end;
+  const x = lanes(startExit.x, endExit.x, obstacles.flatMap(box => [box.left, box.right]), margin);
+  const y = lanes(startExit.y, endExit.y, obstacles.flatMap(box => [box.top, box.bottom]), margin);
+  const position = (step: Step) => ({ x: x[step.column], y: y[step.row] });
+  const origin: Step = { column: x.indexOf(startExit.x), row: y.indexOf(startExit.y), heading: startHeading, cost: 0 };
+  const destination = { column: x.indexOf(endExit.x), row: y.indexOf(endExit.y) };
+  const open = [origin];
+  const costs = new Map<number, number>();
+  const key = (step: Step) => (step.row * x.length + step.column) * 5 + (step.heading ?? 4);
+  // Obstacle edges and the terminal exits define a small graph of orthogonal lanes.
+  // The same crossing reached from different headings can have a different continuation.
+  while (open.length) {
+    const lowest = open.reduce((best, step, index) => step.cost < open[best].cost ? index : best, 0);
+    const [current] = open.splice(lowest, 1);
+    if (current.cost > (costs.get(key(current)) ?? Infinity)) continue;
+    if (current.column === destination.column && current.row === destination.row && current.heading !== endHeading) {
+      const points: Point[] = [last];
+      for (let step: Step | undefined = current; step; step = step.previous) points.push(position(step));
+      points.push(first);
+      const route = simplifyElbowPath(points.reverse());
+      if (simple(route)) return route;
+      continue;
+    }
+    const here = position(current);
+    for (const [index, direction] of directions.entries()) {
+      if (current.heading !== undefined && reverse(current.heading) === index) continue;
+      const column = current.column + direction.x;
+      const row = current.row + direction.y;
+      if (column < 0 || column >= x.length || row < 0 || row >= y.length) continue;
+      const next = { x: x[column], y: y[row] };
+      if (samePoint(next, startExit) || (samePoint(next, endExit) && index === endHeading)) continue;
+      if (obstacles.some(box => blocks(here, next, box))) continue;
+      // The route body must not double back across either terminal stub.
+      if ((!samePoint(here, startExit) && overlaps(here, next, first, startExit)) ||
+          (!samePoint(next, endExit) && overlaps(here, next, endExit, last))) continue;
+      const bend = index === current.heading || current.heading === undefined ? 0 : turnCost;
+      const incomingBend = samePoint(next, endExit) && endHeading !== undefined && reverse(endHeading) !== index ? turnCost : 0;
+      const step: Step = { column, row, heading: index as Direction, previous: current,
+        cost: current.cost + Math.abs(next.x - here.x) + Math.abs(next.y - here.y) + bend + incomingBend };
+      if (step.cost >= (costs.get(key(step)) ?? Infinity)) continue;
+      costs.set(key(step), step.cost);
+      open.push(step);
+    }
+  }
+  return undefined;
+}
+
+function routeAround(first: Point, last: Point, start: Point | undefined, end: Point | undefined,
+  bounds: EndpointBounds, previous?: Direction, next?: Direction): Point[] | undefined {
+  if (samePoint(first, last)) return undefined;
+  const lead = Math.min(24, Math.hypot(last.x - first.x, last.y - first.y) / 3);
+  const startHeading = heading(start) ?? previous;
+  const endHeading = heading(end) ?? (next === undefined ? undefined : reverse(next));
+  // Try less clearance for crowded ports before falling back for overlapping shapes.
+  for (const padding of [12, 4, 0]) {
+    const startBox = obstacle(bounds.startBounds, padding);
+    const endBox = obstacle(bounds.endBounds, padding);
+    const obstacles = [startBox, endBox].filter(box => box !== undefined);
+    const startExit = exitPoint(first, start, startBox, Math.min(lead, padding * 2 + 1));
+    const endExit = exitPoint(last, end, endBox, Math.min(lead, padding * 2 + 1));
+    if ((start && endBox && blocks(first, startExit, endBox)) || (end && startBox && blocks(last, endExit, startBox))) continue;
+    if (startHeading === undefined && endHeading === undefined) {
+      const direct = midpointElbow(first, last);
+      if (!direct.slice(1).some((point, index) => obstacles.some(box => blocks(direct[index], point, box)))) return direct;
+    }
+    const route = alongGrid({ point: first, exit: startExit, heading: startHeading },
+      { point: last, exit: endExit, heading: endHeading }, obstacles, Math.max(12, lead));
+    if (route) return route;
+  }
+  return undefined;
+}
+
+export function routeAnchoredElbow(points: readonly Point[], start?: Point, end?: Point, bounds?: EndpointBounds): Point[] {
   if (points.length < 2) return [...points];
   const departure = cardinal(start);
   const arrival = cardinal(end);
   const route = [points[0]];
   for (let index = 1; index < points.length; index++) {
-    const leg = routeLeg(points[index - 1], points[index], index === 1 ? departure : undefined,
-      index === points.length - 1 ? arrival : undefined);
-    route.push(...leg.slice(1, -1), points[index]);
+    const first = points[index - 1];
+    const last = points[index];
+    const startNormal = index === 1 ? departure : undefined;
+    const endNormal = index === points.length - 1 ? arrival : undefined;
+    const previous = route.length > 1 ? movement(route.at(-2)!, first) : undefined;
+    const next = index + 1 < points.length - 1 ? movement(last, points[index + 1]) : undefined;
+    const fixedSegment = index > 1 && index < points.length - 1 && movement(first, last) !== undefined;
+    const needsRouting = bounds?.startBounds || bounds?.endBounds || previous !== undefined || next !== undefined;
+    const routed = fixedSegment ? [first, last] : needsRouting
+      ? routeAround(first, last, startNormal, endNormal, bounds ?? {}, previous, next) : undefined;
+    const leg = routed ?? routeLeg(first, last, startNormal, endNormal);
+    route.push(...leg.slice(1, -1), last);
   }
   return route;
 }

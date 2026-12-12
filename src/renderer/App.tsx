@@ -234,7 +234,8 @@ export default function App() {
           (element.style.arrowStyle === 'elbow' || update.style.arrowStyle === 'elbow')) {
         const endpoints = element.points && element.points.length >= 2 ? [element.points[0], element.points.at(-1)!] :
           [{ x: 0, y: 0 }, { x: element.width, y: element.height }];
-        const route = { ...update, points: update.style.arrowStyle === 'elbow' ? routeBoundArrow(scene, { ...update, points: endpoints }) : endpoints };
+        const straight = { ...update, elbowWaypoints: undefined, points: endpoints };
+        const route = update.style.arrowStyle === 'elbow' ? { ...straight, points: routeBoundArrow(scene, straight) } : straight;
         rerouted.set(route.id, route);
         return route;
       }
