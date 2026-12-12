@@ -1,0 +1,48 @@
+# FrogSketch
+
+FrogSketch is a local drawing editor for the OfficeZoo suite. Create diagrams in Professional or Sketch style and save editable drawings as `.rbbt`.
+
+## Install on Ubuntu 22.04 or later
+
+Install the amd64 package from the directory containing the download.
+
+```sh
+sudo apt install ./frogsketch_0.1.0_amd64.deb
+```
+
+Launch **FrogSketch** from the applications menu or open an `.rbbt` file from the file manager.
+
+For a per-user or portable install, extract `frogsketch-0.1.0-linux-x64.tar.gz`. Run `./frogsketch` from the extracted directory. Run `./install-user.sh` there to add a desktop launcher and file association for your account.
+
+## Work with drawings
+
+- **Professional** uses Helvetica, clean strokes, and elbow connectors. **Sketch** uses Excalifont, rough strokes, and rounded connectors. The font picker works in either mode.
+- **Convert** previews either style for the selection or entire drawing. The conversion keeps arrowhead placement, fill presence, geometry, and bindings. Undo restores the original styling.
+- **Copy Image** or **Ctrl+Shift+C** copies the selection or full drawing as PNG. **Export** offers PNG, SVG, and PDF with a preview, padding, and transparent or canvas-colored backgrounds.
+- **Open** accepts `.rbbt`, editable `.excalidraw` or legacy scene JSON, and supported PNG or SVG files with embedded editable drawings. **Save As** offers `.rbbt` and editable Excalidraw interchange.
+
+## Codex
+
+Open **Codex** and connect with your existing Codex sign-in. The panel uses the local `codex app-server` and sends requested drawing context when you submit a turn. Review proposals on the canvas, then accept or discard them. Accepted changes can be undone. Saving uses the app’s File menu.
+
+## Develop and verify
+
+Use Node.js 22.12 or newer, npm, and a Linux desktop for Electron testing.
+
+```sh
+npm ci
+npm test
+npm run lint
+npm run typecheck
+npm run build
+npm run test:e2e
+npm run package:linux
+```
+
+Find the Linux packages in `release/`. The installed smoke test uses an isolated X11 display, GTK, Playwright, and the portable per-user installer.
+
+```sh
+node scripts/desktop-smoke.mjs
+```
+
+The original frog emblem was generated with built-in ImageGen from OfficeZoo style references. The final edit prompt specified a subtle, near-horizontal mouth with slightly lower corners, preserving the green and red facets, eyes, silhouette, and transparent background.

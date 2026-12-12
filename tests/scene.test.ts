@@ -1,0 +1,104 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { convertColor, paletteColors } from '../src/core/palette';
+import * as editor from '../src/core/scene';
+
+test('Convert applies the target style while keeping layout, fill state, and heads on their original ends', () => {
+  assert.equal(typeof Reflect.get(editor, 'convertScene'), 'function', 'The scene must support Convert');
+  const scene = editor.emptyScene();
+  const arrow = editor.makeElement('arrow', 'professional', { x: 10, y: 22, width: 80, height: 20 });
+  arrow.style.startHead = 'triangle';
+  arrow.style.endHead = 'none';
+  arrow.style.stroke = '#2F6B57';
+  arrow.points = [{ x: 0, y: 0 }, { x: 80, y: 20 }];
+  const label = editor.makeElement('text', 'professional', { x: 47, y: 15, width: 90, height: 24 });
+  label.style.fontFamily = 'Verdana';
+  label.style.fill = 'transparent';
+  const box = editor.makeElement('rectangle', 'professional', { x: 100, y: 110, width: 60, height: 36 });
+  box.style.fill = '#EDCFD3';
+  box.style.fillStyle = 'dots';
+  scene.elements = [arrow, label, box];
+
+  const sketch = editor.convertScene(scene, 'sketch');
+  assert.equal(sketch.mode, 'sketch');
+  assert.equal(sketch.elements[0].style.startHead, 'arrow');
+  assert.equal(sketch.elements[0].style.endHead, 'none');
+  assert.equal(sketch.elements[0].style.stroke, '#2f9e44');
+  assert.deepEqual(sketch.elements[0].points, arrow.points);
+  assert.equal(sketch.elements[1].style.fontFamily, 'Excalifont');
+  assert.equal(sketch.elements[1].style.fill, 'transparent');
+  assert.equal(sketch.elements[2].style.fill, '#ffc9c9');
+  assert.equal(sketch.elements[2].style.fillStyle, 'hachure');
+  assert.equal(scene.elements[1].style.fontFamily, 'Verdana');
+
+  const professional = editor.convertScene(sketch, 'professional');
+  assert.equal(professional.elements[0].style.startHead, 'triangle');
+  assert.equal(professional.elements[0].style.endHead, 'none');
+  assert.equal(professional.elements[1].style.fontFamily, 'Helvetica');
+  assert.equal(professional.elements[2].style.fillStyle, 'solid');
+  assert.equal(professional.elements[2].style.fill, '#edcfd3');
+});
+
+test('Selecting a frame moves its text-bound child and makes an undoable independent copy', () => {
+  assert.equal(typeof Reflect.get(editor, 'selectedElements'), 'function', 'The scene must support grouped selection');
+  const scene = editor.emptyScene();
+  const frame = editor.makeElement('frame', scene.mode, { x: 0, y: 0, width: 300, height: 200 });
+  const box = editor.makeElement('rectangle', scene.mode, { x: 40, y: 30, width: 60, height: 40 }, { frameId: frame.id });
+  const label = editor.makeElement('text', scene.mode, { x: 44, y: 34, width: 40, height: 24 }, { containerId: box.id });
+  scene.elements = [frame, box, label];
+  const ids = new Set([frame.id]);
+
+  assert.deepEqual(editor.selectedElements(scene, ids), [frame, box, label]);
+  const moved = editor.moveElements(scene, ids, { x: 80, y: 10 });
+  assert.equal(moved.elements[1].x, 120);
+  assert.equal(moved.elements[2].y, 44);
+  assert.equal(editor.hitTest(moved, { x: 145, y: 50 })?.id, label.id);
+  const copied = editor.duplicateElements(moved, ids);
+  assert.equal(copied.elements.length, 6);
+  assert.notEqual(copied.elements[3].id, frame.id);
+  assert.equal(copied.elements[4].frameId, copied.elements[3].id);
+  assert.equal(copied.elements[5].containerId, copied.elements[4].id);
+
+  const history = editor.commit(editor.createHistory(scene), copied);
+  assert.deepEqual(editor.undo(history).present, scene);
+  assert.deepEqual(editor.redo(editor.undo(history)).present, copied);
+});
+
+test('Converting part of a drawing includes frame children and leaves the creation mode and unrelated objects alone', () => {
+  const scene = editor.emptyScene('sketch');
+  const frame = editor.makeElement('frame', scene.mode, { x: 0, y: 0, width: 400, height: 300 });
+  const left = editor.makeElement('arrow', scene.mode, { x: 40, y: 20, width: 100, height: 0 }, { frameId: frame.id });
+  const outside = editor.makeElement('rectangle', scene.mode, { x: 500, y: 20, width: 100, height: 100 });
+  left.style.stroke = '#f783ac';
+  left.style.startHead = 'dot';
+  left.style.endHead = 'arrow';
+  outside.style.fill = '#ff00f1';
+  scene.elements = [frame, left, outside];
+  const converted = editor.convertScene(scene, 'professional', new Set([frame.id]));
+  assert.equal(converted.mode, 'sketch');
+  assert.equal(converted.elements[1].style.startHead, 'triangle');
+  assert.equal(converted.elements[1].style.endHead, 'triangle');
+  assert.equal(converted.elements[1].style.stroke, '#deadb4');
+  assert.equal(converted.elements[1].style.fill, 'transparent');
+  assert.strictEqual(converted.elements[2], outside);
+});
+
+test('Every template swatch maps to a valid tint and the paired Professional palette round-trips', () => {
+  const professional = new Set(paletteColors('professional'));
+  const sketch = new Set(paletteColors('sketch'));
+  for (const swatch of professional) {
+    const mapped = convertColor(swatch, 'sketch');
+    assert.ok(sketch.has(mapped), swatch + ' has a Sketch match');
+    assert.equal(convertColor(mapped, 'professional'), swatch);
+  }
+  for (const swatch of sketch) {
+    assert.ok(professional.has(convertColor(swatch, 'professional')), swatch + ' has a Professional match');
+  }
+  for (const [color, expected] of [
+    ['#fcc2d7', '#edcfd3'], ['#eebefa', '#d8cbe0'], ['#99e9f2', '#c8dce5'], ['#96f2d7', '#cce0d7'],
+  ]) {
+    assert.equal(convertColor(color, 'professional'), expected);
+  }
+  assert.equal(convertColor('#12a76c', 'professional'), '#12a76c');
+  assert.equal(convertColor('transparent', 'sketch'), 'transparent');
+});

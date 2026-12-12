@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=FrogSketch
+Exec=frogsketch %f
+Icon=frogsketch
+Terminal=false
+Categories=Graphics;2DGraphics;VectorGraphics;
+MimeType=application/vnd.frogsketch+json;application/vnd.excalidraw+json;
+StartupWMClass=frogsketch

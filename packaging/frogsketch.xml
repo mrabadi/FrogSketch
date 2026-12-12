@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/vnd.frogsketch+json">
+    <comment>FrogSketch drawing</comment>
+    <glob pattern="*.rbbt"/>
+  </mime-type>
+  <mime-type type="application/vnd.excalidraw+json">
+    <comment>Excalidraw drawing</comment>
+    <glob pattern="*.excalidraw"/>
+  </mime-type>
+</mime-info>

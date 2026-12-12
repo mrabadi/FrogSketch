@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+for arg do
+  case "$arg" in
+    --ozone-platform|--ozone-platform=*) native_platform_set=yes ;;
+  esac
+done
+if [ -n "${DISPLAY:-}" ] && [ "${native_platform_set:-}" != yes ]; then
+  set -- --ozone-platform=x11 "$@"
+fi
+exec "$(dirname "$(readlink -f "$0")")/frogsketch-bin" "$@"
