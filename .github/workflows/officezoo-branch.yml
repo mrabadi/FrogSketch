@@ -1,0 +1,23 @@
+name: Build OfficeZoo branch package
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/master'
+    uses: mrabadi/OfficeZoo/.github/workflows/branch-package.yml@master
+    with:
+      package: frogsketch
+      node-version: '24'
+      build: |
+          npm ci --no-audit --no-fund
+          ./node_modules/.bin/install-electron
+          npm run package:linux
+          version=$(node -p "require('./package.json').version")
+          cp -- "release/frogsketch_${version}_amd64.deb" officezoo-input.deb
