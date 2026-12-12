@@ -1,27 +1,16 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 import { test } from 'node:test';
-import { _electron as electron, type Locator, type Page } from 'playwright';
+import type { Locator, Page } from 'playwright';
+import { openEditor } from './fixtures/editor';
 
 async function withCanvas(run: (page: Page, canvas: Locator) => Promise<void>) {
-  const profile = await mkdtemp(path.join(tmpdir(), 'frogsketch-canvas-audit-'));
-  const app = await electron.launch({
-    args: [process.env.FROGSKETCH_E2E_APP ?? '.'],
-    env: { ...process.env, FROGSKETCH_USER_DATA: profile },
-  });
+  const { page, close } = await openEditor({ timeout: 2_500 });
   try {
-    const page = await app.firstWindow();
-    page.setDefaultTimeout(2500);
-    await page.waitForURL(url => url.pathname.endsWith('/renderer/index.html'), { waitUntil: 'domcontentloaded' });
     await page.setViewportSize({ width: 1080, height: 800 });
     const canvas = page.getByRole('application', { name: 'Drawing canvas' });
     await run(page, canvas);
   } finally {
-    await app.evaluate(({ app: desktop }) => desktop.exit(0)).catch(() => {});
-    await app.close().catch(() => {});
-    await rm(profile, { recursive: true, force: true });
+    await close();
   }
 }
 

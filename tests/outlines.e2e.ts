@@ -1,19 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 import { test } from 'node:test';
-import { _electron as electron } from 'playwright';
+import { openEditor } from './fixtures/editor';
 
 test('Sketch diamonds and rectangles retain four vertices, and ellipse outlines close without a seam', async () => {
-  const profile = await mkdtemp(path.join(tmpdir(), 'frogsketch-outline-'));
-  const app = await electron.launch({
-    args: [process.env.FROGSKETCH_E2E_APP ?? '.'],
-    env: { ...process.env, FROGSKETCH_USER_DATA: profile },
-  });
+  const { page, close } = await openEditor({ timeout: 5000 });
   try {
-    const page = await app.firstWindow();
-    page.setDefaultTimeout(5000);
     const canvas = page.getByRole('application', { name: 'Drawing canvas' });
     const mode = page.getByLabel('Drawing mode', { exact: true });
     await mode.selectOption('sketch');
@@ -84,8 +75,6 @@ test('Sketch diamonds and rectangles retain four vertices, and ellipse outlines 
     await page.keyboard.press('Control+z');
     assert.deepEqual(await paths('diamond'), diamondOutline, 'Undo restores the same pencil detail at every corner');
   } finally {
-    await app.evaluate(({ app: desktop }) => desktop.exit(0)).catch(() => {});
-    await app.close().catch(() => {});
-    await rm(profile, { force: true, recursive: true });
+    await close();
   }
 });

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
-import { _electron as electron } from 'playwright';
+import type { Event } from 'electron';
 import { decodeDrawing, encodeDrawing } from '../src/core/formats';
 import { emptyScene, makeElement } from '../src/core/scene';
 import { DrawingStore } from '../src/desktop/files';
+import { openEditor } from './fixtures/editor';
 
 function drawingData(kind: 'rectangle' | 'diamond') {
   const scene = emptyScene();
@@ -14,36 +14,8 @@ function drawingData(kind: 'rectangle' | 'diamond') {
   return encodeDrawing(scene, 'rbbt');
 }
 
-async function launchEditor(prepare?: (userData: string) => Promise<void>) {
-  const userData = await mkdtemp(path.join(tmpdir(), 'frogsketch-editor-'));
-  try {
-    await prepare?.(userData);
-    const app = await electron.launch({
-      args: [`--user-data-dir=${userData}`, process.env.FROGSKETCH_E2E_APP ?? '.'],
-      timeout: 12000,
-      env: { ...process.env, FROGSKETCH_USER_DATA: userData },
-    });
-    const page = await app.firstWindow();
-    page.setDefaultTimeout(1800);
-    await page.waitForURL(url => url.pathname.endsWith('/renderer/index.html'), { waitUntil: 'domcontentloaded', timeout: 12000 });
-    return {
-      app,
-      page,
-      userData,
-      async close() {
-        await app.evaluate(({ app: desktop }) => desktop.exit(0)).catch(() => {});
-        await app.close().catch(() => {});
-        await rm(userData, { force: true, recursive: true });
-      },
-    };
-  } catch (error) {
-    await rm(userData, { force: true, recursive: true });
-    throw error;
-  }
-}
-
 test('a clean profile opens a FrogSketch canvas in Professional mode', async () => {
-  const editor = await launchEditor();
+  const editor = await openEditor();
   try {
     const { page } = editor;
     assert.match(await page.title(), /FrogSketch/);
@@ -56,8 +28,10 @@ test('a clean profile opens a FrogSketch canvas in Professional mode', async () 
 
 test('saving after a failed startup restore leaves the unreadable drawing intact', async () => {
   const damaged = 'a corrupted drawing with no usable recovery';
-  const editor = await launchEditor(async userData => {
-    await new DrawingStore(userData).saveDrawing(path.join(userData, 'Unreadable.rbbt'), new TextEncoder().encode(damaged));
+  const editor = await openEditor({
+    prepare: async userData => {
+      await new DrawingStore(userData).saveDrawing(path.join(userData, 'Unreadable.rbbt'), new TextEncoder().encode(damaged));
+    },
   });
   try {
     const { app, page, userData } = editor;
@@ -78,9 +52,11 @@ test('saving after a failed startup restore leaves the unreadable drawing intact
   }
 });
 
-test('discarding edits closes a drawing whose source was moved out of the way', async () => {
-  const editor = await launchEditor(async userData => {
-    await new DrawingStore(userData).saveDrawing(path.join(userData, 'Moved.rbbt'), new TextEncoder().encode(drawingData('rectangle')));
+test('discarding edits allows closing a drawing whose source was moved out of the way', async () => {
+  const editor = await openEditor({
+    prepare: async userData => {
+      await new DrawingStore(userData).saveDrawing(path.join(userData, 'Moved.rbbt'), new TextEncoder().encode(drawingData('rectangle')));
+    },
   });
   try {
     const { app, page, userData } = editor;
@@ -91,20 +67,52 @@ test('discarding edits closes a drawing whose source was moved out of the way', 
     await page.mouse.click(canvas.x + 580, canvas.y + 260);
     await page.getByLabel('Unsaved changes', { exact: true }).waitFor();
     await rm(path.join(userData, 'Moved.rbbt'));
-    const closed = app.waitForEvent('close', { timeout: 4000 });
+    await app.evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows()[0];
+      const attempts: boolean[] = [];
+      let finish!: (value: boolean[]) => void;
+      const result = new Promise<boolean[]>(resolve => { finish = resolve; });
+      const probe = {
+        result,
+        stop() {
+          clearTimeout(timeout);
+          window.off('close', probe.observe);
+          finish(attempts);
+        },
+        observe(event: Event) {
+          const prevented = event.defaultPrevented === true;
+          attempts.push(prevented);
+          if (prevented) return;
+          // The application's close listener has approved this attempt. Keep the shared window alive.
+          event.preventDefault();
+          probe.stop();
+        },
+      };
+      const timeout = setTimeout(probe.stop, 4000);
+      Reflect.set(window, '__frogsketchCloseProbe', probe);
+      window.on('close', probe.observe);
+    });
     await page.getByRole('button', { name: 'File', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Quit', exact: true }).click();
-    await closed.catch(async () => assert.fail(await page.getByRole('status').innerText()));
+    const attempts = await app.evaluate(({ BrowserWindow }) =>
+      Reflect.get(BrowserWindow.getAllWindows()[0], '__frogsketchCloseProbe').result as Promise<boolean[]>);
+    assert.deepEqual(attempts, [true, false], await page.getByRole('status').innerText());
     const store = new DrawingStore(userData);
     await store.initialize();
     assert.equal(await store.loadRecovery(), null);
   } finally {
+    await editor.app.evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows()[0];
+      if (!window) return;
+      Reflect.get(window, '__frogsketchCloseProbe')?.stop();
+      Reflect.deleteProperty(window, '__frogsketchCloseProbe');
+    }).catch(() => {});
     await editor.close();
   }
 });
 
 test('desktop file requests received together open in order', async () => {
-  const editor = await launchEditor();
+  const editor = await openEditor();
   try {
     const { app, page, userData } = editor;
     const first = path.join(userData, 'First.rbbt');
@@ -125,7 +133,7 @@ test('desktop file requests received together open in order', async () => {
 });
 
 test('dragging a shape creates one undoable edit and selection can move it', async () => {
-  const editor = await launchEditor();
+  const editor = await openEditor();
   try {
     const { page } = editor;
     const canvas = (await page.getByLabel('Drawing canvas', { exact: true }).boundingBox())!;
@@ -154,7 +162,7 @@ test('dragging a shape creates one undoable edit and selection can move it', asy
 });
 
 test('File saves editable FrogSketch data and New Canvas clears the active drawing', async () => {
-  const editor = await launchEditor();
+  const editor = await openEditor();
   try {
     const { app, page, userData } = editor;
     await page.getByRole('button', { name: 'File', exact: true }).waitFor();
@@ -183,7 +191,7 @@ test('File saves editable FrogSketch data and New Canvas clears the active drawi
 });
 
 test('a failed Save keeps the drawing editable and dirty until a retry succeeds', async () => {
-  const editor = await launchEditor();
+  const editor = await openEditor();
   try {
     const { app, page, userData } = editor;
     await app.evaluate(({ dialog }, filePath) => {
@@ -211,7 +219,7 @@ test('a failed Save keeps the drawing editable and dirty until a retry succeeds'
 });
 
 test('Export previews selected artwork and writes a cropped PNG using the visible settings', async () => {
-  const editor = await launchEditor();
+  const editor = await openEditor();
   try {
     const { app, page, userData } = editor;
     await page.getByRole('button', { name: 'Export', exact: true }).waitFor();
@@ -242,7 +250,7 @@ test('Export previews selected artwork and writes a cropped PNG using the visibl
 });
 
 test('SVG export uses the scaled dimensions displayed in its preview', async () => {
-  const editor = await launchEditor();
+  const editor = await openEditor();
   try {
     const { app, page, userData } = editor;
     const target = path.join(userData, 'scaled.svg');
@@ -267,15 +275,17 @@ test('SVG export uses the scaled dimensions displayed in its preview', async () 
 
 test('editable PNG and SVG exports reopen with Unicode artwork and preserve painted pixels', async () => {
   const label = 'Olá 蛙';
-  const editor = await launchEditor(async userData => {
-    const scene = emptyScene('sketch');
-    const pen = makeElement('freedraw', scene.mode, { x: 370, y: 280, width: 100, height: 0 }, {
-      points: [{ x: 0, y: 0 }, { x: 50, y: 0 }, { x: 100, y: 0 }], pressures: [1, 1, 1],
-    });
-    pen.style.strokeWidth = 20;
-    const text = makeElement('text', scene.mode, { x: 375, y: 340, width: 110, height: 35 }, { text: label });
-    scene.elements = [pen, text];
-    await new DrawingStore(userData).saveDrawing(path.join(userData, 'Artwork.rbbt'), new TextEncoder().encode(encodeDrawing(scene, 'rbbt')));
+  const editor = await openEditor({
+    prepare: async userData => {
+      const scene = emptyScene('sketch');
+      const pen = makeElement('freedraw', scene.mode, { x: 370, y: 280, width: 100, height: 0 }, {
+        points: [{ x: 0, y: 0 }, { x: 50, y: 0 }, { x: 100, y: 0 }], pressures: [1, 1, 1],
+      });
+      pen.style.strokeWidth = 20;
+      const text = makeElement('text', scene.mode, { x: 375, y: 340, width: 110, height: 35 }, { text: label });
+      scene.elements = [pen, text];
+      await new DrawingStore(userData).saveDrawing(path.join(userData, 'Artwork.rbbt'), new TextEncoder().encode(encodeDrawing(scene, 'rbbt')));
+    },
   });
   try {
     const { app, page, userData } = editor;
@@ -321,7 +331,7 @@ test('editable PNG and SVG exports reopen with Unicode artwork and preserve pain
 });
 
 test('a line endpoint can be moved independently through its canvas context menu', async () => {
-  const editor = await launchEditor();
+  const editor = await openEditor();
   try {
     const { page } = editor;
     const canvas = (await page.getByLabel('Drawing canvas', { exact: true }).boundingBox())!;
@@ -349,7 +359,7 @@ test('a line endpoint can be moved independently through its canvas context menu
 });
 
 test('Convert previews both scopes and normalizes Helvetica and Excalifont as one undoable edit', async () => {
-  const editor = await launchEditor();
+  const editor = await openEditor();
   try {
     const { page } = editor;
     const convert = page.getByRole('button', { name: 'Convert', exact: true });
@@ -391,7 +401,7 @@ test('Convert previews both scopes and normalizes Helvetica and Excalifont as on
 });
 
 test('export displays the complete drawing preview and keeps controls within a compact window', async () => {
-  const editor = await launchEditor();
+  const editor = await openEditor();
   try {
     const { page } = editor;
     await page.setViewportSize({ width: 820, height: 680 });

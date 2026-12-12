@@ -7,12 +7,12 @@ FrogSketch is a local drawing editor for the OfficeZoo suite. Create diagrams in
 Install the amd64 package from the directory containing the download.
 
 ```sh
-sudo apt install ./frogsketch_0.6.2_amd64.deb
+sudo apt install ./frogsketch_0.6.3_amd64.deb
 ```
 
 Launch **FrogSketch** from the applications menu or open an `.rbbt` file from the file manager.
 
-For a per-user or portable install, extract `frogsketch-0.6.2-linux-x64.tar.gz`. Run `./frogsketch` from the extracted directory. Run `./install-user.sh` there to add a desktop launcher and file association for your account.
+For a per-user or portable install, extract `frogsketch-0.6.3-linux-x64.tar.gz`. Run `./frogsketch` from the extracted directory. Run `./install-user.sh` there to add a desktop launcher and file association for your account.
 
 ## Work with drawings
 
@@ -31,7 +31,7 @@ Open **Codex** and connect with your existing Codex sign-in through the local `c
 
 ## Develop and verify
 
-Use Node.js 22.12 or newer, npm, and a Linux desktop for Electron testing.
+Use Node.js 22.12 or newer and npm on Linux. Install `xvfb` and `xauth` to run the Electron suite. It reuses one FrogSketch window on a virtual display and gives each case a fresh drawing profile.
 
 ```sh
 npm ci

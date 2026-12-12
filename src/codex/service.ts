@@ -114,7 +114,8 @@ function modelCatalog(value: unknown): CodexModel[] {
     const id = string(model.model || model.id);
     if (!id || model.hidden) return [];
     const efforts = rows(model.supportedReasoningEfforts)
-      .map(entry => string(entry.reasoningEffort)).filter(Boolean);
+      .map(entry => string(entry.reasoningEffort)).filter(effort => effort && effort !== 'max');
+    const defaultEffort = string(model.defaultReasoningEffort);
     const tiers = rows(model.serviceTiers).flatMap(tier => {
       const id = string(tier.id);
       return id && id !== 'default' ? [{ id, name: string(tier.name) || id }] : [];
@@ -124,7 +125,8 @@ function modelCatalog(value: unknown): CodexModel[] {
     }
     return [{
       id, name: string(model.displayName) || id, efforts, tiers,
-      defaultEffort: string(model.defaultReasoningEffort), isDefault: model.isDefault === true,
+      defaultEffort: efforts.includes(defaultEffort) ? defaultEffort : (efforts[0] ?? ''),
+      isDefault: model.isDefault === true,
     }];
   });
 }

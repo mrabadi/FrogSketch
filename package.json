@@ -1,6 +1,6 @@
 {
   "name": "frogsketch",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "private": true,
   "description": "FrogSketch desktop drawing editor",
   "productName": "FrogSketch",
@@ -13,7 +13,7 @@
     "build": "node scripts/build.mjs",
     "start": "electron .",
     "test": "node --import tsx --test tests/*.test.ts",
-    "test:e2e": "node --import tsx --test --test-concurrency=1 tests/*.e2e.ts",
+    "test:e2e": "xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' env FROGSKETCH_E2E_VIRTUAL_DISPLAY=1 node --import tsx --test --test-isolation=none --test-concurrency=1 tests/*.e2e.ts",
     "lint": "eslint src tests scripts",
     "typecheck": "tsc --noEmit",
     "package:linux": "npm run build && node scripts/package.mjs"

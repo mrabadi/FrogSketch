@@ -36,6 +36,23 @@ test('Connect uses the local app-server and a turn streams only its own response
   assert.equal(result.proposal, null);
 });
 
+test('the reasoning catalog omits Max and picks an available default when needed', async t => {
+  const codex = new CodexService({ version: '0.0.0-test', command });
+  t.after(() => codex.disconnect());
+  const { status, models } = await codex.connect();
+  assert.equal(status, 'connected');
+  const current = models.find(model => model.id === 'test-model')!;
+  assert.deepEqual(current.efforts, ['low', 'ultra']);
+  assert.equal(current.defaultEffort, 'low');
+  const alternate = models.find(model => model.id === 'alternate')!;
+  assert.deepEqual(alternate.efforts, ['high']);
+  assert.equal(alternate.defaultEffort, 'high');
+  await assert.rejects(codex.send({
+    prompt: 'Select reasoning', documentId: 'scene-1', revision: 0, elements: [],
+    model: current.id, effort: 'max',
+  }), /Choose a model, reasoning, and speed/);
+});
+
 test('separate streamed Codex messages retain a paragraph break in the transcript', async t => {
   const codex = new CodexService({ version: '0.0.0-test', command });
   t.after(() => codex.disconnect());

@@ -24,7 +24,7 @@ interface Message {
 
 const disconnected: CodexState = { status: 'disconnected', models: [] };
 const effortNames: Record<string, string> = {
-  minimal: 'Minimal', low: 'Light', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra',
+  minimal: 'Minimal', low: 'Light', medium: 'Medium', high: 'High', xhigh: 'Extra high', ultra: 'Ultra',
 };
 
 function description(operation: CodexOperation): string {

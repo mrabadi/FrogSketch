@@ -1,19 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
-import { _electron as electron } from 'playwright';
 import { decodeDrawing } from '../src/core/formats';
+import { openEditor } from './fixtures/editor';
 
 test('Both creation fonts render locally and a Sketch PNG can reopen as editable Excalifont text', async () => {
-  const profile = await mkdtemp(path.join(tmpdir(), 'frogsketch-fonts-'));
-  const app = await electron.launch({
-    args: [process.env.FROGSKETCH_E2E_APP ?? '.'],
-    env: { ...process.env, FROGSKETCH_USER_DATA: profile },
-  });
+  const { app, page, profile, close } = await openEditor({ timeout: 30_000 });
   try {
-    const page = await app.firstWindow();
     const canvas = page.getByRole('application', { name: 'Drawing canvas' });
     const mode = page.getByLabel('Drawing mode', { exact: true });
     const output = path.join(profile, 'editable.png');
@@ -60,8 +54,6 @@ test('Both creation fonts render locally and a Sketch PNG can reopen as editable
     assert.equal(drawing.elements[0].text, 'Olá sketch');
     assert.equal(drawing.elements[0].style.fontFamily, 'Excalifont');
   } finally {
-    await app.evaluate(({ app: desktop }) => desktop.exit(0)).catch(() => {});
-    await app.close().catch(() => {});
-    await rm(profile, { force: true, recursive: true });
+    await close();
   }
 });

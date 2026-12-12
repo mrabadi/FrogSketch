@@ -1,10 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 import { test } from 'node:test';
-import { _electron as electron } from 'playwright';
 import type { Locator, Page } from 'playwright';
+import { openEditor } from './fixtures/editor';
 
 async function shapeMenu(page: Page, shape: Locator) {
   const box = await shape.boundingBox();
@@ -24,17 +21,11 @@ async function setLink(page: Page, shape: Locator, value: string) {
 }
 
 test('opening drawing links follows internal destinations and launches only approved web URLs', async () => {
-  const profile = await mkdtemp(path.join(tmpdir(), 'frogsketch-link-'));
-  const app = await electron.launch({
-    args: [process.env.FROGSKETCH_E2E_APP ?? '.'],
-    env: { ...process.env, FROGSKETCH_USER_DATA: profile },
-  });
+  const { app, page, close } = await openEditor({ timeout: 3000 });
   try {
     await app.evaluate(({ shell }) => {
       shell.openExternal = async (url) => { Reflect.set(globalThis, 'frogSketchLinkTestUrl', url); };
     });
-    const page = await app.firstWindow();
-    page.setDefaultTimeout(3000);
     await page.waitForURL(url => url.pathname.endsWith('/renderer/index.html'), { waitUntil: 'domcontentloaded' });
     const canvas = page.getByRole('application', { name: 'Drawing canvas', exact: true });
     const surface = await canvas.boundingBox();
@@ -65,8 +56,10 @@ test('opening drawing links follows internal destinations and launches only appr
     assert.ok(Math.abs(moved.y + moved.height / 2 - surface.y - surface.height / 2) <= 2);
     assert.equal(await app.evaluate(() => Reflect.get(globalThis, 'frogSketchLinkTestUrl')), url);
   } finally {
-    await app.evaluate(({ app: desktop }) => desktop.exit(0)).catch(() => {});
-    await app.close().catch(() => {});
-    await rm(profile, { recursive: true, force: true });
+    try {
+      await app.evaluate(() => Reflect.deleteProperty(globalThis, 'frogSketchLinkTestUrl'));
+    } finally {
+      await close();
+    }
   }
 });

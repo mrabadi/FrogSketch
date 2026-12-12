@@ -1,16 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { _electron as electron } from 'playwright';
 import { build } from 'esbuild';
 import type { CodexService } from '../src/codex/service';
 import type { CodexRequest } from '../src/codex/types';
+import { openEditor } from './fixtures/editor';
 
 test('Codex can recover from a failed or disconnected turn, stop a response, and review changes', async () => {
-  const profile = await mkdtemp(path.join(tmpdir(), 'frogsketch-codex-e2e-'));
+  const { app, page, profile, close: release } = await openEditor({ timeout: 5000 });
   try {
     const bundle = path.join(profile, 'codex-test.cjs');
     await build({
@@ -22,29 +21,25 @@ test('Codex can recover from a failed or disconnected turn, stop a response, and
       logLevel: 'silent',
     });
     const command = [process.execPath, fileURLToPath(new URL('./fixtures/codex-app-server.mjs', import.meta.url))] as const;
-    const app = await electron.launch({
-      args: [`--user-data-dir=${profile}`, process.env.FROGSKETCH_E2E_APP ?? '.'],
-      env: { ...process.env, FROGSKETCH_USER_DATA: profile },
-      timeout: 12_000,
-    });
+    const cleanup = await app.evaluateHandle(({ ipcMain, BrowserWindow, app: desktop }, { bundle, command }) => {
+      const requireBundle = process.getBuiltinModule('module').createRequire(bundle);
+      const Service: typeof CodexService = requireBundle(bundle).CodexService;
+      const codex = new Service({ version: desktop.getVersion(), command });
+      const unsubscribe = codex.subscribe(event => {
+        BrowserWindow.getAllWindows()[0]?.webContents.send('frogsketch:codex-event', event);
+      });
+      const prefix = 'frogsketch:codex-';
+      for (const action of ['connect', 'send', 'stop', 'disconnect']) ipcMain.removeHandler(prefix + action);
+      ipcMain.handle(prefix + 'connect', () => codex.connect());
+      ipcMain.handle(prefix + 'send', (_event, request: CodexRequest) => codex.send(request));
+      ipcMain.handle(prefix + 'stop', () => codex.stop());
+      ipcMain.handle(prefix + 'disconnect', () => codex.disconnect());
+      return async () => {
+        unsubscribe();
+        await codex.disconnect();
+      };
+    }, { bundle, command });
     try {
-      const page = await app.firstWindow();
-      page.setDefaultTimeout(5_000);
-      await app.evaluate(({ ipcMain, BrowserWindow, app: desktop }, { bundle, command }) => {
-        const requireBundle = process.getBuiltinModule('module').createRequire(bundle);
-        const Service: typeof CodexService = requireBundle(bundle).CodexService;
-        const codex = new Service({ version: desktop.getVersion(), command });
-        const subscribe = codex.subscribe(event => {
-          BrowserWindow.getAllWindows()[0]?.webContents.send('frogsketch:codex-event', event);
-        });
-        desktop.once('before-quit', () => { subscribe(); void codex.disconnect(); });
-        const prefix = 'frogsketch:codex-';
-        for (const action of ['connect', 'send', 'stop', 'disconnect']) ipcMain.removeHandler(prefix + action);
-        ipcMain.handle(prefix + 'connect', () => codex.connect());
-        ipcMain.handle(prefix + 'send', (_event, request: CodexRequest) => codex.send(request));
-        ipcMain.handle(prefix + 'stop', () => codex.stop());
-        ipcMain.handle(prefix + 'disconnect', () => codex.disconnect());
-      }, { bundle, command });
       const toggle = page.getByRole('button', { name: 'Codex', exact: true });
       await page.setViewportSize({ width: 800, height: 550 });
       await toggle.focus();
@@ -70,8 +65,17 @@ test('Codex can recover from a failed or disconnected turn, stop a response, and
       };
       await connect.click();
       await composer.waitFor();
-      assert.equal(await panel.getByLabel('Reasoning').inputValue(), 'low');
+      const reasoning = panel.getByLabel('Reasoning');
+      assert.equal(await reasoning.inputValue(), 'low');
       assert.equal(await isFocused(composer), true, 'Connecting should move focus to the composer');
+      assert.deepEqual(await reasoning.locator('option').allTextContents(), ['Light', 'Ultra']);
+      await reasoning.selectOption('ultra');
+      await submit('Use Ultra reasoning');
+      await panel.getByText('Ultra selected.', { exact: true }).waitFor();
+      await panel.getByLabel('Model').selectOption('alternate');
+      assert.deepEqual(await reasoning.locator('option').allTextContents(), ['High']);
+      assert.equal(await reasoning.inputValue(), 'high');
+      await panel.getByLabel('Model').selectOption('test-model');
 
       await submit('Stop a turn');
       await panel.getByText('Partial reply', { exact: true }).waitFor();
@@ -184,10 +188,13 @@ test('Codex can recover from a failed or disconnected turn, stop a response, and
       await panel.waitFor({ state: 'hidden' });
       assert.equal(await isFocused(toggle), true, 'Closing with the mouse should return focus to the Codex button');
     } finally {
-      await app.evaluate(({ app: desktop }) => desktop.exit(0)).catch(() => {});
-      await app.close().catch(() => {});
+      try {
+        await cleanup.evaluate(disconnect => disconnect());
+      } finally {
+        await cleanup.dispose();
+      }
     }
   } finally {
-    await rm(profile, { force: true, recursive: true });
+    await release();
   }
 });

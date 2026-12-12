@@ -1,32 +1,20 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
-import { _electron as electron, type ElectronApplication, type Page } from 'playwright';
+import type { ElectronApplication, Page } from 'playwright';
 import type { Scene } from '../src/core/scene';
+import { openEditor } from './fixtures/editor';
 
 async function withEditor(run: (
   page: Page, app: ElectronApplication, profile: string,
 ) => Promise<void>): Promise<void> {
-  const profile = await mkdtemp(path.join(tmpdir(), 'frogsketch-import-e2e-'));
+  const { app, page, profile, close } = await openEditor({ timeout: 7000 });
   try {
-    const app = await electron.launch({
-      args: [`--user-data-dir=${profile}`, process.env.FROGSKETCH_E2E_APP ?? '.'],
-      env: { ...process.env, FROGSKETCH_USER_DATA: profile },
-      timeout: 12_000,
-    });
-    try {
-      const page = await app.firstWindow();
-      page.setDefaultTimeout(7_000);
-      await page.waitForLoadState('domcontentloaded');
-      await run(page, app, profile);
-    } finally {
-      await app.evaluate(({ app: desktop }) => desktop.exit(0)).catch(() => {});
-      await app.close().catch(() => {});
-    }
+    await page.waitForLoadState('domcontentloaded');
+    await run(page, app, profile);
   } finally {
-    await rm(profile, { force: true, recursive: true });
+    await close();
   }
 }
 

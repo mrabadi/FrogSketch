@@ -1,25 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 import { test } from 'node:test';
-import { _electron as electron, type Page } from 'playwright';
+import type { Page } from 'playwright';
+import { openEditor } from './fixtures/editor';
 
 async function withEditor(run: (page: Page) => Promise<void>) {
-  const profile = await mkdtemp(path.join(tmpdir(), 'frogsketch-spacing-'));
-  const app = await electron.launch({
-    args: [process.env.FROGSKETCH_E2E_APP ?? '.'],
-    env: { ...process.env, FROGSKETCH_USER_DATA: profile },
-  });
+  const { page, close } = await openEditor({ timeout: 2_500 });
   try {
-    const page = await app.firstWindow();
-    page.setDefaultTimeout(2500);
-    await page.waitForURL(url => url.pathname.endsWith('/renderer/index.html'), { waitUntil: 'domcontentloaded' });
     await run(page);
   } finally {
-    await app.evaluate(({ app: desktop }) => desktop.exit(0)).catch(() => {});
-    await app.close().catch(() => {});
-    await rm(profile, { recursive: true, force: true });
+    await close();
   }
 }
 

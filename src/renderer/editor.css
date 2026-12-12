@@ -297,7 +297,7 @@ body { overflow: hidden; }
 
 @media (max-width: 730px) {
   .topbar .header-divider, .header-action span { display: none; }
-  .topbar { gap: 6px; }
+  .topbar { gap: 5px; padding-inline: 7px; }
   .primary-menus .plain-button { padding-inline: 5px; }
   .brand { font-size: 15px; }
   .brand img { width: 24px; height: 24px; }

@@ -1,33 +1,20 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
-import { _electron as electron, type ElectronApplication, type Page } from 'playwright';
+import type { ElectronApplication, Page } from 'playwright';
 import type { Scene } from '../src/core/scene';
 import { emptyScene, makeElement } from '../src/core/scene';
 import { decodeLibrary, encodeDrawing } from '../src/core/formats';
 import { positionLabel } from '../src/renderer/editorText';
+import { openEditor } from './fixtures/editor';
 
 async function withEditor(run: (page: Page, app: ElectronApplication, profile: string) => Promise<void>) {
-  const profile = await mkdtemp(path.join(tmpdir(), 'frogsketch-text-'));
+  const { app, page, profile, close } = await openEditor({ timeout: 2_500 });
   try {
-    const app = await electron.launch({
-      args: [`--user-data-dir=${profile}`, process.env.FROGSKETCH_E2E_APP ?? '.'],
-      env: { ...process.env, FROGSKETCH_USER_DATA: profile },
-      timeout: 12_000,
-    });
-    try {
-      const page = await app.firstWindow();
-      page.setDefaultTimeout(2_500);
-      await page.waitForURL(url => url.pathname.endsWith('/renderer/index.html'), { waitUntil: 'domcontentloaded' });
-      await run(page, app, profile);
-    } finally {
-      await app.evaluate(({ app: desktop }) => desktop.exit(0)).catch(() => {});
-      await app.close().catch(() => {});
-    }
+    await run(page, app, profile);
   } finally {
-    await rm(profile, { force: true, recursive: true });
+    await close();
   }
 }
 

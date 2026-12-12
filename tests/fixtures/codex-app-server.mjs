@@ -167,9 +167,13 @@ function handleLine(line) {
     case 'model/list':
       reply(id, { data: [{
         id: 'test-model', model: 'test-model', displayName: 'Test Model',
-        supportedReasoningEfforts: [{ reasoningEffort: 'low' }],
+        supportedReasoningEfforts: ['low', 'max', 'ultra'].map(reasoningEffort => ({ reasoningEffort })),
         defaultReasoningEffort: 'low', serviceTiers: [{ id: 'fast', name: 'Fast' }],
         isDefault: true,
+      }, {
+        id: 'alternate', model: 'alternate', displayName: 'Alternate',
+        supportedReasoningEfforts: ['max', 'high'].map(reasoningEffort => ({ reasoningEffort })),
+        defaultReasoningEffort: 'max',
       }] });
       break;
     case 'thread/start':
@@ -188,6 +192,13 @@ function handleLine(line) {
       event('turn/completed', { threadId: 'thread-1', turn: { id: 'stopped-turn', status: 'interrupted' } });
       break;
     case 'turn/start':
+      if (params.input[0].text === 'Use Ultra reasoning') {
+        assert.equal(params.effort, 'ultra');
+        reply(id, { turn: { id: 'turn-1' } });
+        event('item/agentMessage/delta', { threadId: 'thread-1', turnId: 'turn-1', delta: 'Ultra selected.' });
+        complete();
+        break;
+      }
       if (params.input[0].text === 'Two separate messages') {
         reply(id, { turn: { id: 'turn-1' } });
         for (const [itemId, delta] of [

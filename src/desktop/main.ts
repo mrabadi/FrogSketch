@@ -37,13 +37,18 @@ if (process.platform === 'linux' && process.env.DISPLAY && !app.commandLine.hasS
 app.commandLine.appendSwitch('disable-background-networking');
 app.commandLine.appendSwitch('disable-component-update');
 
-const files = new DrawingStore(app.getPath('userData'));
+let files = new DrawingStore(app.getPath('userData'));
 let editor: BrowserWindow | null = null;
 let listeningForOpen = false;
 let listeningForClose = false;
 let awaitingClose = false;
 let allowClose = false;
 const queuedIngress = new Map<string, { path: string; delivered: boolean }>();
+const testSession = process.env.FROGSKETCH_E2E_SESSION === app.getPath('userData') ? {
+  handlers: new Map<string, Parameters<typeof ipcMain.handle>[1]>(),
+  dialogs: { showOpenDialog: dialog.showOpenDialog, showSaveDialog: dialog.showSaveDialog, showMessageBox: dialog.showMessageBox },
+  openExternal: shell.openExternal,
+} : undefined;
 
 function extensionOf(filename: string): string {
   return path.extname(filename).slice(1).toLowerCase();
@@ -85,15 +90,39 @@ function validateSender(event: IpcMainInvokeEvent): void {
 }
 
 function handle<Args extends unknown[], Result>(name: string, fn: (...args: Args) => Result): void {
-  ipcMain.handle(prefix + name, (event, ...args: Args) => {
+  const listener = (event: IpcMainInvokeEvent, ...args: Args) => {
     validateSender(event);
     return fn(...args);
-  });
+  };
+  ipcMain.handle(prefix + name, listener);
+  testSession?.handlers.set(prefix + name, listener);
 }
 
 function windowForDialog(): BrowserWindow {
   if (!editor || editor.isDestroyed()) throw new Error('FrogSketch is closing.');
   return editor;
+}
+
+export async function loadEditorTestCase(profile: string): Promise<void> {
+  if (!testSession) throw new Error('The shared Electron test session was not enabled.');
+  const window = windowForDialog();
+  await window.webContents.session.clearStorageData({ storages: ['localstorage'] });
+  clipboard.clear();
+  Object.assign(dialog, testSession.dialogs);
+  shell.openExternal = testSession.openExternal;
+  for (const [channel, listener] of testSession.handlers) {
+    ipcMain.removeHandler(channel);
+    ipcMain.handle(channel, listener);
+  }
+  listeningForOpen = false;
+  listeningForClose = false;
+  awaitingClose = false;
+  allowClose = false;
+  queuedIngress.clear();
+  files = new DrawingStore(profile);
+  await files.initialize();
+  titleFromFile();
+  await window.loadFile(rendererHtml);
 }
 
 function titleFromFile(): void {
@@ -342,6 +371,7 @@ function createWindow(): void {
       nodeIntegration: false,
       webSecurity: true,
       allowRunningInsecureContent: false,
+      ...(testSession && { backgroundThrottling: false }),
     },
   });
   editor = window;
