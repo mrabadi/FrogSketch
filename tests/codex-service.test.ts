@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { CodexService } from '../src/codex/service';
+import { makeElement, modeStyle } from '../src/core/scene';
 
 const command = [
   process.execPath,
@@ -74,4 +75,40 @@ test('late events from the previous turn cannot satisfy the next request on the 
   });
   assert.equal((await codex.send({ ...drawing, prompt: 'Current' })).text, 'Current reply');
   assert.deepEqual(deltas, ['Current reply']);
+});
+
+test('scene tools expose the current palette, creation defaults, selection, viewport, and connector geometry', async t => {
+  const codex = new CodexService({ version: '0.0.0-test', command });
+  t.after(() => codex.disconnect());
+  assert.equal((await codex.connect()).status, 'connected');
+  const mode = 'sketch';
+  const shape = makeElement('rectangle', mode, { x: 120, y: 100, width: 110, height: 60 }, {
+    id: 'shape', style: { ...modeStyle(mode), stroke: '#125684' }, groupIds: ['team'], link: 'file:///private',
+  });
+  const arrow = makeElement('arrow', mode, { x: 230, y: 130, width: 190, height: 10 }, {
+    startBinding: { elementId: 'shape', fixedPoint: [1, 0.5] }, points: [{ x: 0, y: 0 }, { x: 190, y: 10 }],
+  });
+  const result = await codex.send({
+    prompt: 'Inspect current drawing',
+    documentId: 'styled-drawing', revision: 2, elements: [shape, arrow],
+    mode, background: '#fffce8', selectedIds: ['shape'],
+    viewport: { x: 12, y: 18, width: 900, height: 510 },
+    creationStyles: { rectangle: { ...modeStyle(mode), stroke: '#82316b' } },
+  });
+  assert.equal(result.text, 'Inspected drawing');
+});
+
+test('Codex can inspect the rendered geometry and colors of a staged proposal without changing the drawing', async t => {
+  const codex = new CodexService({ version: '0.0.0-test', command });
+  t.after(() => codex.disconnect());
+  assert.equal((await codex.connect()).status, 'connected');
+  const mode = 'professional';
+  const shape = makeElement('rectangle', mode, { x: 120, y: 100, width: 110, height: 60 }, { id: 'shape' });
+  const result = await codex.send({
+    prompt: 'Inspect a staged preview',
+    documentId: 'preview-drawing', revision: 11, elements: [shape], mode,
+  });
+  assert.equal(result.text, 'Preview inspected');
+  assert.equal(result.proposal?.revision, 11);
+  assert.equal(shape.x, 120);
 });

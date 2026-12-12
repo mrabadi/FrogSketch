@@ -18,10 +18,84 @@ const validEdit = {
 
 function handleLine(line) {
   const { id, method, params, result } = JSON.parse(line);
+  if (id === 'no-preview') {
+    assert.equal(result.success, false);
+    assert.match(JSON.parse(result.contentItems[0].text).error, /stage a proposal/i);
+    call('preview-edit', 'scene_v1_propose', {
+      summary: 'Move and add', expectedRevision: 11,
+      operations: [
+        { type: 'update', id: 'shape', changes: { x: 160 } },
+        { type: 'add', element: { kind: 'rectangle', x: 340, y: 100, width: 120, height: 60, stroke: 'blue' } },
+      ],
+    });
+    return;
+  }
+  if (id === 'preview-edit') {
+    assert.equal(result.success, true);
+    call('preview-draft', 'scene_v1_preview', {});
+    return;
+  }
+  if (id === 'preview-draft') {
+    assert.equal(result.success, true);
+    const { revision, changes } = JSON.parse(result.contentItems[0].text);
+    assert.equal(revision, 11);
+    assert.equal(changes.find(change => change.type === 'update').element.x, 160);
+    assert.equal(changes.find(change => change.type === 'add').element.style.stroke, '#356078');
+    const newId = changes.find(change => change.type === 'add').element.id;
+    assert.equal(typeof newId, 'string');
+    call('preview-again:' + newId, 'scene_v1_preview', {});
+    return;
+  }
+  if (typeof id === 'string' && id.startsWith('preview-again:')) {
+    assert.equal(result.success, true);
+    const { changes } = JSON.parse(result.contentItems[0].text);
+    assert.equal(changes.find(change => change.type === 'add').element.id, id.slice('preview-again:'.length));
+    call('preview-live', 'scene_v1_read', {});
+    return;
+  }
+  if (id === 'preview-live') {
+    assert.equal(result.success, true);
+    const { elements } = JSON.parse(result.contentItems[0].text);
+    assert.equal(elements.length, 1);
+    assert.equal(elements[0].x, 120);
+    event('item/agentMessage/delta', { threadId: 'thread-1', turnId: 'turn-1', delta: 'Preview inspected' });
+    complete();
+    return;
+  }
+  if (id === 'context-capabilities') {
+    assert.equal(result.success, true);
+    const { drawing } = JSON.parse(result.contentItems[0].text);
+    assert.equal(drawing?.mode, 'sketch');
+    assert.equal(drawing.palette.stroke.find(family => family.id === 'blue').default, '#1971c2');
+    assert.equal(drawing.palette.fill.find(family => family.id === 'blue').default, '#a5d8ff');
+    assert.equal(drawing.creationStyles.rectangle.stroke, '#82316b');
+    call('context-read', 'scene_v1_read', {});
+    return;
+  }
+  if (id === 'context-read') {
+    assert.equal(result.success, true);
+    const { drawing, elements, revision } = JSON.parse(result.contentItems[0].text);
+    assert.equal(revision, 2);
+    assert.equal(drawing.background, '#fffce8');
+    assert.deepEqual(drawing.selectedIds, ['shape']);
+    assert.deepEqual(drawing.viewport, { x: 12, y: 18, width: 900, height: 510 });
+    assert.equal(elements[0].style.stroke, '#125684');
+    assert.deepEqual(elements[0].groupIds, ['team']);
+    assert.ok(!Object.hasOwn(elements[0], 'link'));
+    assert.equal(elements[1].style.arrowStyle, 'round');
+    assert.deepEqual(elements[1].startBinding, { elementId: 'shape', fixedPoint: [1, 0.5] });
+    assert.deepEqual(elements[1].points, [{ x: 0, y: 0 }, { x: 190, y: 10 }]);
+    event('item/agentMessage/delta', { threadId: 'thread-1', turnId: 'turn-1', delta: 'Inspected drawing' });
+    complete();
+    return;
+  }
   if (id === 'review-read') {
     assert.equal(result.success, true);
-    const { revision, elements } = JSON.parse(result.contentItems[0].text);
+    const { revision, elements, drawing } = JSON.parse(result.contentItems[0].text);
     assert.deepEqual(elements, []);
+    assert.ok(drawing.viewport.width > 0 && drawing.viewport.height > 0);
+    assert.deepEqual(drawing.selectedIds, []);
+    if (drawing.mode === 'professional') assert.equal(drawing.creationStyles.rectangle.stroke, '#356078');
     call('review-propose', 'scene_v1_propose', { ...validEdit, expectedRevision: revision });
     return;
   }
@@ -114,6 +188,16 @@ function handleLine(line) {
       event('turn/completed', { threadId: 'thread-1', turn: { id: 'stopped-turn', status: 'interrupted' } });
       break;
     case 'turn/start':
+      if (params.input[0].text === 'Inspect a staged preview') {
+        reply(id, { turn: { id: 'turn-1' } });
+        call('no-preview', 'scene_v1_preview', {});
+        break;
+      }
+      if (params.input[0].text === 'Inspect current drawing') {
+        reply(id, { turn: { id: 'turn-1' } });
+        call('context-capabilities', 'scene_v1_capabilities', {});
+        break;
+      }
       if (params.input[0].text === 'Fail a turn') {
         reply(id, { turn: { id: 'failed-turn' } });
         event('turn/completed', { threadId: 'thread-1', turn: {

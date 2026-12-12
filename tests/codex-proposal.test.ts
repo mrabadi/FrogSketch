@@ -45,6 +45,95 @@ test('accepting a compound proposal creates labeled shapes and native connectors
   assert.equal(scene.elements.length, 1);
 });
 
+test('Codex connects an existing shape and a new reference without any arrow coordinates', () => {
+  const scene = emptyScene();
+  const source = makeElement('rectangle', scene.mode, { x: 20, y: 30, width: 100, height: 60 });
+  scene.elements = [source];
+  const result = applyProposal(scene, {
+    documentId: scene.id, revision: 0, summary: 'Connect Start to Review',
+    operations: [
+      { type: 'add', ref: 'review', element: { kind: 'diamond', x: 285, y: 145, width: 120, height: 100 } },
+      { type: 'add', element: { kind: 'arrow', startElementId: source.id, endElementId: 'review' } },
+    ],
+  }, 0);
+  const [, review, arrow] = result.elements;
+  assert.equal(arrow.startBinding?.elementId, source.id);
+  assert.equal(arrow.endBinding?.elementId, review.id);
+  const points = arrow.points!.map(({ x, y }) => ({ x: x + arrow.x, y: y + arrow.y }));
+  assert.deepEqual(points[0], { x: 125, y: 60 });
+  assert.deepEqual(points.at(-1), { x: 280, y: 195 });
+  assert.ok(points.every((point, index) => !index || point.x === points[index - 1].x || point.y === points[index - 1].y));
+  assert.ok(points[1].x > points[0].x, 'The connector leaves the right-facing source port moving right');
+  assert.equal(points.at(-2)?.y, points.at(-1)?.y, 'The connector approaches the target’s left port from the left');
+});
+
+test('Codex honors rotated named ports and can rebind one end while keeping the other attached', () => {
+  const scene = emptyScene();
+  const source = makeElement('rectangle', scene.mode, { x: 40, y: 60, width: 120, height: 60 }, { angle: Math.PI / 2 });
+  const target = makeElement('ellipse', scene.mode, { x: 400, y: 120, width: 100, height: 80 });
+  scene.elements = [source, target];
+  const placed = applyProposal(scene, {
+    documentId: scene.id, revision: 0, summary: 'Connect specific ports',
+    operations: [{
+      type: 'add', element: {
+        kind: 'arrow', startElementId: source.id, startPort: 'top',
+        endElementId: target.id, endPort: 'bottom',
+      },
+    }],
+  }, 0);
+  const arrow = placed.elements[2];
+  const endpoints = (element: typeof arrow) => [element.points![0], element.points!.at(-1)!]
+    .map(({ x, y }) => ({ x: x + element.x, y: y + element.y }));
+  assert.deepEqual(endpoints(arrow), [{ x: 135, y: 90 }, { x: 450, y: 205 }]);
+  assert.ok(arrow.startBinding!.fixedPoint![1] < 0, 'Excalidraw export metadata records the shape-local top port');
+  assert.ok(arrow.endBinding!.fixedPoint![1] > 1);
+
+  const rebound = applyProposal(placed, {
+    documentId: scene.id, revision: 1, summary: 'Attach to the top of the target',
+    operations: [{ type: 'update', id: arrow.id, changes: { endElementId: target.id, endPort: 'top' } }],
+  }, 1).elements[2];
+  assert.deepEqual(endpoints(rebound), [{ x: 135, y: 90 }, { x: 450, y: 115 }]);
+  assert.equal(rebound.startBinding, arrow.startBinding);
+  assert.ok(rebound.endBinding!.fixedPoint![1] < 0);
+});
+
+test('resizing a proposed shape keeps its existing attachment and updates the exported port ratio', () => {
+  const scene = emptyScene();
+  const source = makeElement('rectangle', scene.mode, { x: 20, y: 30, width: 100, height: 60 });
+  scene.elements = [source];
+  const result = applyProposal(scene, {
+    documentId: scene.id, revision: 0, summary: 'Connect Start to Review and resize Review',
+    operations: [
+      { type: 'add', ref: 'review', element: { kind: 'rectangle', x: 300, y: 100, width: 100, height: 60 } },
+      { type: 'add', element: { kind: 'arrow', startElementId: source.id, endElementId: 'review' } },
+      { type: 'update', id: 'review', changes: { width: 160, height: 120 } },
+    ],
+  }, 0);
+  const arrow = result.elements[2];
+  const endpoint = arrow.points!.at(-1)!;
+  assert.deepEqual({ x: arrow.x + endpoint.x, y: arrow.y + endpoint.y }, { x: 295, y: 160 });
+  assert.equal(arrow.endBinding?.fixedPoint?.[0], -5 / 160);
+  assert.equal(arrow.startBinding?.elementId, source.id);
+});
+
+test('a positioned arrow repairs a dangling bound end and preserves its free endpoint', () => {
+  const scene = emptyScene();
+  const source = makeElement('rectangle', scene.mode, { x: 100, y: 200, width: 100, height: 100 });
+  scene.elements = [source];
+  const result = applyProposal(scene, {
+    documentId: scene.id, revision: 0, summary: 'Connect to a free position',
+    operations: [{ type: 'add', element: {
+      kind: 'arrow', x: 10, y: 40, width: 390, height: 80, startElementId: source.id,
+    } }],
+  }, 0);
+  const arrow = result.elements[1];
+  const absolute = ({ x, y }: { x: number; y: number }) => ({ x: arrow.x + x, y: arrow.y + y });
+  assert.deepEqual(absolute(arrow.points![0]), { x: 205, y: 250 });
+  assert.deepEqual(absolute(arrow.points!.at(-1)!), { x: 400, y: 120 });
+  assert.equal(arrow.startBinding?.elementId, source.id);
+  assert.equal(arrow.endBinding, undefined);
+});
+
 test('moving a box with Codex carries its label and keeps connected arrows attached', () => {
   const scene = emptyScene();
   const box = makeElement('rectangle', scene.mode, { x: 20, y: 20, width: 80, height: 40 });

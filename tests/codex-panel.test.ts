@@ -8,6 +8,10 @@ const panel = {
   documentId: 'scene-3',
   revision: 0,
   elements: [],
+  proposal: null,
+  onProposalChange: () => {},
+  getDrawingContext: () => ({}),
+  canAccept: false,
   onAccept: () => true,
   onDismiss: () => {},
 };

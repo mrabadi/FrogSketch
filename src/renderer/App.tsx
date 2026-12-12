@@ -1,14 +1,14 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
 import { boundsOf, centerOf, duplicateElements, editableSelection, ExactSelection, makeElement, modeStyle, moveElements, routeBoundArrow, selectedElements } from '../core/scene';
-import type { Kind, Point, Scene, SceneElement, Style } from '../core/scene';
+import type { Bounds, Kind, Point, Scene, SceneElement, Style } from '../core/scene';
 import { decodeDrawing, decodeLibrary, encodeLibrary } from '../core/formats';
 import { decodeClipboardScene, encodeClipboardSelection } from '../core/clipboard';
 import { parseChartData } from '../core/charts';
 import { elementLink, parseDrawingLink } from '../core/links';
 import type { ClipboardContents, ExportFormat } from '../desktop/api';
 import { applyProposal } from '../codex/proposal';
-import type { CodexProposal } from '../codex/types';
+import type { CodexDrawingContext, CodexProposal } from '../codex/types';
 import { Canvas, initialViewport, limitZoom } from './Canvas';
 import { ChartDialog } from './ChartDialog';
 import { CodexPanel } from './CodexPanel';
@@ -97,6 +97,7 @@ export default function App() {
   const [stats, setStats] = useState(false);
   const [dark, setDark] = useState(() => localStorage.getItem(themeKey) === 'dark');
   const [codexOpen, setCodexOpen] = useState(false);
+  const [codexProposal, setCodexProposal] = useState<CodexProposal | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
   const searchTerm = query.trim().replace(/\s+/g, ' ').toLowerCase();
@@ -111,6 +112,15 @@ export default function App() {
     setLibraryOpen(true);
   });
   const scene = drawing.scene;
+  const codexPreview = useMemo(() => {
+    if (!codexOpen || !codexProposal || codexProposal.documentId !== scene.id ||
+        codexProposal.revision !== drawing.revision) return undefined;
+    try {
+      return applyProposal(scene, codexProposal, drawing.revision);
+    } catch {
+      return undefined;
+    }
+  }, [codexOpen, codexProposal, drawing.revision, scene]);
   const cropImage = cropTarget?.sceneId === scene.id
     ? scene.elements.find(element => element.id === cropTarget.elementId && element.kind === 'image')
     : undefined;
@@ -221,7 +231,10 @@ export default function App() {
   }
 
   function fitDrawing(ids?: ReadonlySet<string>) {
-    const extent = boundsOf(ids ? selectedElements(scene, ids) : scene.elements);
+    fitExtent(boundsOf(ids ? selectedElements(scene, ids) : scene.elements));
+  }
+
+  function fitExtent(extent: Bounds | null) {
     if (!extent) {
       setViewport(initialViewport);
       return;
@@ -890,16 +903,41 @@ export default function App() {
     setTool('select');
   }
 
-  function acceptCodex(proposal: CodexProposal) {
-    if (!editable) return false;
-    try {
-      const next = applyProposal(scene, proposal, drawing.revision);
-      drawing.commit(next);
-      setStatus('Codex changes applied');
-      return true;
-    } catch {
-      return false;
+  function codexDrawingContext(): CodexDrawingContext {
+    const canvas = workspace.current?.querySelector('svg.drawing-canvas');
+    const kinds = ['rectangle', 'diamond', 'ellipse', 'text', 'arrow', 'line', 'freedraw'] as const;
+    return {
+      mode: scene.mode,
+      background: scene.background,
+      selectedIds: [...selectedIds],
+      creationStyles: Object.fromEntries(kinds.map(kind => [kind, newElementStyle(kind)])),
+      viewport: canvas && canvas.clientWidth > 0 && canvas.clientHeight > 0 ? {
+        x: -viewport.x / viewport.zoom,
+        y: -viewport.y / viewport.zoom,
+        width: canvas.clientWidth / viewport.zoom,
+        height: canvas.clientHeight / viewport.zoom,
+      } : undefined,
+    };
+  }
+
+  function fitCodexPreview() {
+    if (!codexPreview || !codexProposal) return;
+    const committed = new Map(scene.elements.map(element => [element.id, element]));
+    const changed = codexPreview.elements.filter(element => committed.get(element.id) !== element);
+    if (changed.length && codexProposal.operations.some(operation => operation.type !== 'remove')) {
+      fitExtent(boundsOf(changed));
+      return;
     }
+    for (const element of codexPreview.elements) committed.delete(element.id);
+    const removed = boundsOf([...committed.values()]);
+    if (removed) fitExtent(removed);
+  }
+
+  function acceptCodex(proposal: CodexProposal) {
+    if (!editable || proposal !== codexProposal || !codexPreview) return false;
+    drawing.commit(codexPreview);
+    setStatus('Codex changes applied');
+    return true;
   }
 
   async function dropFile(event: DragEvent<HTMLElement>) {
@@ -985,7 +1023,7 @@ export default function App() {
           if (!dragDepth.current) setDragging(false);
         }} onDragOver={event => event.preventDefault()} onDrop={event => void dropFile(event)}>
           <Canvas
-            scene={scene} selection={selection} onSelect={ids => { setSelection(ids); if (pointEditor && !ids.has(pointEditor)) setPointEditor(null); }} onCommit={drawing.commit} onDrawComplete={completeToolDrawing}
+            scene={scene} codexPreview={codexPreview} selection={selection} onSelect={ids => { setSelection(ids); if (pointEditor && !ids.has(pointEditor)) setPointEditor(null); }} onCommit={drawing.commit} onDrawComplete={completeToolDrawing}
             tool={tool} temporaryPan={spacePan} viewport={viewport} onViewport={setViewport} grid={grid} snap={snap} objectSnap={objectSnap} readOnly={!editable}
             newElementStyle={targetStyle} cornerRadius={creationPreferences.rectangleRadius} onText={openText} editingTextId={textDraft?.id} pointEditor={pointEditor} onEditPoints={editPoints} onCropImage={openCrop}
             onMenu={(client, point, element) => setContext({ client, point, id: element?.id })}
@@ -997,7 +1035,12 @@ export default function App() {
               <button type="button" aria-label="Undo" title="Undo (Ctrl+Z)" disabled={!drawing.history.past.length || !editable} onClick={drawing.undo}><Icon name="undo" /></button>
               <button type="button" aria-label="Redo" title="Redo (Ctrl+Shift+Z)" disabled={!drawing.history.future.length || !editable} onClick={drawing.redo}><Icon name="redo" /></button>
             </div>
-            <div className="status-line" role="status"><span>{status}</span>{readOnly && <strong>View only</strong>}{stats && <span>{scene.elements.length} elements{selected.length ? ' · ' + selected.length + ' selected' : ''} · {Object.keys(scene.files).length} image files</span>}</div>
+            <div className="status-line" role="status">
+              {codexPreview && <strong>Codex preview</strong>}
+              <span>{status}</span>
+              {readOnly && <strong>View only</strong>}
+              {stats && <span>{scene.elements.length} elements{selected.length ? ' · ' + selected.length + ' selected' : ''} · {Object.keys(scene.files).length} image files</span>}
+            </div>
             <div className="zoom-dock" role="toolbar" aria-label="Zoom controls">
               <button type="button" className="icon-button" aria-label="Zoom out" title="Zoom out" onClick={() => changeZoom(viewport.zoom / 1.2)}><Icon name="minus" /></button>
               <button type="button" className="zoom-value" aria-label="Reset zoom" title="Reset zoom" onClick={() => changeZoom(1)}>{Math.round(viewport.zoom * 100)}%</button>
@@ -1067,7 +1110,12 @@ export default function App() {
           />}
           {dragging && <div className="drop-overlay">Drop to open or insert</div>}
         </section>
-        <CodexPanel open={codexOpen} bridge={bridge?.codex} documentId={scene.id} revision={drawing.revision} elements={scene.elements} onAccept={acceptCodex} onDismiss={() => setCodexOpen(false)} />
+        <CodexPanel
+          open={codexOpen} bridge={bridge?.codex} documentId={scene.id} revision={drawing.revision} elements={scene.elements}
+          proposal={codexProposal} onProposalChange={setCodexProposal} getDrawingContext={codexDrawingContext}
+          canAccept={editable && !!codexPreview} onAccept={acceptCodex} onFitPreview={codexPreview ? fitCodexPreview : undefined}
+          onDismiss={() => setCodexOpen(false)}
+        />
       </div>
       {context && <ContextMenu at={context.client} items={contextCommands} dismiss={() => setContext(null)} />}
       {modal === 'export' && <ExportDialog scene={scene} selection={selectedIds} dismiss={() => setModal(null)} write={writeExport} copy={copyPNG} />}

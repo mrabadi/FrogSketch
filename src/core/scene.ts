@@ -191,11 +191,11 @@ export function centerOf(element: Bounds): Point {
 }
 
 type OutlinePoint = { point: Point; outward: Point; inside: boolean; distance: number };
-type ConnectorSide = 'top' | 'right' | 'bottom' | 'left';
+export type ConnectorSide = 'top' | 'right' | 'bottom' | 'left';
 type ConnectorPort = { side: ConnectorSide; contact: Point; outward: Point };
 export type ConnectorAnchor = { element: SceneElement; point: Point; contact: Point; outward: Point; side?: ConnectorSide };
 type ConnectorProbe = { arrowStyle?: Style['arrowStyle']; hover?: boolean };
-const bindingGap = 5;
+export const connectorBindingGap = 5;
 const portSnapPixels = 10;
 const bindableKinds = new Set<Kind>(['rectangle', 'diamond', 'ellipse', 'image', 'text', 'embeddable']);
 
@@ -295,6 +295,19 @@ function bindingRadius(element: SceneElement, zoom: number) {
   return Math.max(16, Math.min(.25 * dimension, 32), 10 / Math.min(zoom, 1) + 4);
 }
 
+export function nearConnectorOutline(element: SceneElement, point: Point) {
+  return outlineAt(element, point).distance < bindingRadius(element, 1);
+}
+
+export function connectorFixedPoint(element: SceneElement, point: Point): [number, number] {
+  const local = rotated(point, centerOf(element), -element.angle);
+  const ratio = (offset: number, size: number) => {
+    const value = offset / Math.max(size, 1);
+    return Math.abs(value - .5) < .0001 ? .5001 : value;
+  };
+  return [ratio(local.x - element.x, element.width), ratio(local.y - element.y, element.height)];
+}
+
 function hasSolidBindingInterior(element: SceneElement) {
   const fill = element.style.fill.toLowerCase();
   return element.style.fillStyle === 'solid' && !['transparent', 'none'].includes(fill) &&
@@ -340,11 +353,11 @@ export function findConnectorAnchor(
     const port = facingPort ?? (nearOutline ? nearestConnectorPort(element, outline.point, zoom) : undefined);
     const contact = port?.contact ?? outline.point;
     const outward = port?.outward ?? outline.outward;
-    const pushOut = port || (elbow && outline.distance > 1e-6 && (outline.inside || outline.distance < bindingGap));
+    const pushOut = port || (elbow && outline.distance > 1e-6 && (outline.inside || outline.distance < connectorBindingGap));
     closest = priority;
     anchor = {
       element, contact, outward, side: port?.side,
-      point: pushOut ? { x: contact.x + bindingGap * outward.x, y: contact.y + bindingGap * outward.y } : at,
+      point: pushOut ? { x: contact.x + connectorBindingGap * outward.x, y: contact.y + connectorBindingGap * outward.y } : at,
     };
   }
   return anchor;
@@ -464,13 +477,19 @@ export function reflowArrowBindings(before: Scene, after: Scene, reflected?: { a
       return old && next && (old.x !== next.x || old.y !== next.y || old.width !== next.width ||
         old.height !== next.height || old.angle !== next.angle);
     };
-    const reflectBinding = (binding: ElementBinding | undefined): ElementBinding | undefined => {
-      if (!binding?.fixedPoint || !reflected?.ids.has(binding.elementId)) return binding;
+    const updateBinding = (binding: ElementBinding | undefined, endpoint: Point): ElementBinding | undefined => {
+      if (!binding?.fixedPoint) return binding;
+      const old = original.get(binding.elementId);
+      const target = current.get(binding.elementId);
+      if (old && target && (old.width !== target.width || old.height !== target.height)) {
+        return { ...binding, fixedPoint: connectorFixedPoint(target, localToWorld(element, endpoint)) };
+      }
+      if (!reflected?.ids.has(binding.elementId)) return binding;
       const [x, y] = binding.fixedPoint;
       return { ...binding, fixedPoint: reflected.axis === 'x' ? [1 - x, y] : [x, 1 - y] };
     };
-    const startBinding = reflectBinding(element.startBinding);
-    const endBinding = reflectBinding(element.endBinding);
+    const startBinding = updateBinding(element.startBinding, route[0]);
+    const endBinding = updateBinding(element.endBinding, route.at(-1)!);
     const reroute = route !== points || (elbow && (geometryChanged(startBinding) || geometryChanged(endBinding)));
     if (!reroute && startBinding === element.startBinding && endBinding === element.endBinding) return element;
     const updated = { ...element, points: route, startBinding, endBinding };

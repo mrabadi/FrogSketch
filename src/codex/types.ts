@@ -1,3 +1,5 @@
+import type { Bounds, ConnectorSide, Kind, Mode, Style } from '../core/scene';
+
 export interface CodexModel {
   id: string;
   name: string;
@@ -13,7 +15,15 @@ export interface CodexState {
   message?: string;
 }
 
-export interface CodexRequest {
+export interface CodexDrawingContext {
+  mode?: Mode;
+  background?: string;
+  selectedIds?: readonly string[];
+  viewport?: Bounds;
+  creationStyles?: Partial<Record<Kind, Style>>;
+}
+
+export interface CodexRequest extends CodexDrawingContext {
   prompt: string;
   documentId: string;
   revision: number;
@@ -25,16 +35,18 @@ export interface CodexRequest {
 
 export interface CodexElementFields {
   kind: string;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
   text?: string;
   stroke?: string;
   fill?: string;
   fontSize?: number;
   startElementId?: string;
   endElementId?: string;
+  startPort?: ConnectorSide;
+  endPort?: ConnectorSide;
   points?: { x: number; y: number }[];
 }
 
@@ -48,6 +60,7 @@ export interface CodexProposal {
   revision: number;
   summary: string;
   operations: CodexOperation[];
+  creationStyles?: CodexDrawingContext['creationStyles'];
 }
 
 export interface CodexResult {

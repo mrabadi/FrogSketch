@@ -7,12 +7,12 @@ FrogSketch is a local drawing editor for the OfficeZoo suite. Create diagrams in
 Install the amd64 package from the directory containing the download.
 
 ```sh
-sudo apt install ./frogsketch_0.6.1_amd64.deb
+sudo apt install ./frogsketch_0.6.2_amd64.deb
 ```
 
 Launch **FrogSketch** from the applications menu or open an `.rbbt` file from the file manager.
 
-For a per-user or portable install, extract `frogsketch-0.6.1-linux-x64.tar.gz`. Run `./frogsketch` from the extracted directory. Run `./install-user.sh` there to add a desktop launcher and file association for your account.
+For a per-user or portable install, extract `frogsketch-0.6.2-linux-x64.tar.gz`. Run `./frogsketch` from the extracted directory. Run `./install-user.sh` there to add a desktop launcher and file association for your account.
 
 ## Work with drawings
 
@@ -27,7 +27,7 @@ For a per-user or portable install, extract `frogsketch-0.6.1-linux-x64.tar.gz`.
 
 ## Codex
 
-Open **Codex** and connect with your existing Codex sign-in. The panel uses the local `codex app-server` and sends requested drawing context when you submit a turn. Review proposals on the canvas, then accept or discard them. Accepted changes can be undone. Saving uses the app’s File menu.
+Open **Codex** and connect with your existing Codex sign-in through the local `codex app-server`. Codex can inspect the drawing’s selection, palette, current tool styles, and connector attachments. It uses the current tool colors by default and can attach arrows by referencing their source and destination shapes. Review the draft on the canvas, then accept or discard it. An accepted proposal is one Undo step. Saving uses the app’s File menu.
 
 ## Develop and verify
 

@@ -30,6 +30,7 @@ type Gesture =
 
 type Props = {
   scene: Scene;
+  codexPreview?: Scene;
   tool: Tool;
   temporaryPan?: boolean;
   selection: ReadonlySet<string>;
@@ -188,7 +189,7 @@ function gapGuidePath({ axis, from, to, cross }: GapGuide, zoom: number): string
   return 'M' + point(from, cross) + 'L' + point(to, cross) + ticks.join('');
 }
 
-export function Canvas({ scene, tool, temporaryPan, selection, onSelect, onCommit, onDrawComplete, viewport, onViewport, grid, snap, readOnly, newElementStyle, cornerRadius, objectSnap, pointEditor, onEditPoints, onCropImage, onText, editingTextId, onMenu }: Props) {
+export function Canvas({ scene, codexPreview, tool, temporaryPan, selection, onSelect, onCommit, onDrawComplete, viewport, onViewport, grid, snap, readOnly, newElementStyle, cornerRadius, objectSnap, pointEditor, onEditPoints, onCropImage, onText, editingTextId, onMenu }: Props) {
   const gesture = useRef<Gesture | null>(null);
   const connector = useRef<ConnectorDraft | null>(null);
   const [preview, setPreview] = useState<Scene | null>(null);
@@ -197,6 +198,7 @@ export function Canvas({ scene, tool, temporaryPan, selection, onSelect, onCommi
   const [selectedVertex, setSelectedVertex] = useState<number | null>(null);
   const [anchorHint, setAnchorHint] = useState<ConnectorAnchor>();
   const shown = preview ?? scene;
+  const staged = preview || editingTextId ? undefined : codexPreview;
   const selected = selectedElements(shown, selection);
   const selectedArrow = selected.find(element => element.kind === 'arrow' && element.style.arrowStyle === 'elbow' &&
     !element.locked && element.points && element.points.length >= 2);
@@ -821,7 +823,11 @@ export function Canvas({ scene, tool, temporaryPan, selection, onSelect, onCommi
       }}
     >
       <g transform={'translate(' + viewport.x + ' ' + viewport.y + ') scale(' + viewport.zoom + ')'}>
-        <SceneArtwork scene={shown} elements={editingTextId ? shown.elements.filter(element => element.id !== editingTextId) : undefined} />
+        {staged ? (
+          <g data-codex-preview="" pointerEvents="none" aria-hidden="true">
+            <SceneArtwork scene={staged} />
+          </g>
+        ) : <SceneArtwork scene={shown} elements={editingTextId ? shown.elements.filter(element => element.id !== editingTextId) : undefined} />}
         {gapGuides.map((guide, index) => <path key={guide.axis + index} data-gap-guide={guide.axis}
           d={gapGuidePath(guide, viewport.zoom)} fill="none" stroke="#ff5d6e" strokeWidth="1"
           vectorEffect="non-scaling-stroke" pointerEvents="none" />)}

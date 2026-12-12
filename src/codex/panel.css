@@ -105,6 +105,7 @@
 .codex-warning { color: #8b3e2b; }
 .codex-proposal-actions,
 .codex-composer > div { display: flex; justify-content: flex-end; gap: 8px; }
+.codex-proposal-actions { flex-wrap: wrap; }
 
 .codex-composer { display: grid; gap: 8px; padding: 12px 14px; border-top: 1px solid var(--codex-border); }
 .codex-composer textarea {

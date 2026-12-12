@@ -1,12 +1,17 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import type { CodexBridge, CodexOperation, CodexProposal, CodexState } from '../codex/types';
+import type { CodexBridge, CodexDrawingContext, CodexOperation, CodexProposal, CodexState } from '../codex/types';
 
 interface CodexPanelProps {
   bridge?: CodexBridge;
   documentId: string;
   revision: number;
   elements: readonly unknown[];
+  proposal: CodexProposal | null;
+  onProposalChange: (proposal: CodexProposal | null) => void;
+  getDrawingContext: () => CodexDrawingContext;
   open?: boolean;
+  canAccept: boolean;
+  onFitPreview?: () => void;
   onAccept: (proposal: CodexProposal) => boolean;
   onDismiss: () => void;
 }
@@ -42,12 +47,12 @@ function messageFrom(error: unknown): string {
 }
 
 export function CodexPanel({
-  bridge, documentId, revision, elements, open = true, onAccept, onDismiss,
+  bridge, documentId, revision, elements, proposal, onProposalChange, getDrawingContext, open = true,
+  canAccept, onFitPreview, onAccept, onDismiss,
 }: CodexPanelProps) {
   const [connection, setConnection] = useState<CodexState>(disconnected);
   const [messages, setMessages] = useState<Message[]>([]);
   const [draft, setDraft] = useState('');
-  const [proposal, setProposal] = useState<CodexProposal | null>(null);
   const [notice, setNotice] = useState('');
   const [modelChoice, setModelChoice] = useState('');
   const [effortChoice, setEffortChoice] = useState('');
@@ -77,7 +82,10 @@ export function CodexPanel({
   useEffect(() => bridge?.subscribe(event => {
     if (event.type === 'state') {
       setConnection(event.state);
-      if (event.state.status === 'disconnected') setBusy(false);
+      if (event.state.status === 'disconnected') {
+        setBusy(false);
+        onProposalChange(null);
+      }
     } else {
       const assistant = current.current?.assistant;
       if (assistant !== undefined) {
@@ -86,7 +94,7 @@ export function CodexPanel({
           : message));
       }
     }
-  }), [bridge]);
+  }), [bridge, onProposalChange]);
 
   useEffect(() => {
     if (current.current?.documentId !== documentId && current.current) {
@@ -94,11 +102,11 @@ export function CodexPanel({
       void bridge?.stop().catch(() => {});
     }
     setMessages([]);
-    setProposal(null);
+    onProposalChange(null);
     setDraft('');
     setNotice('');
     setBusy(false);
-  }, [documentId, bridge]);
+  }, [documentId, bridge, onProposalChange]);
 
   useEffect(() => {
     if (open && log.current) log.current.scrollTop = log.current.scrollHeight;
@@ -138,7 +146,7 @@ export function CodexPanel({
     try {
       await bridge?.disconnect();
       setConnection(disconnected);
-      setProposal(null);
+      onProposalChange(null);
     } catch (error) {
       setNotice(messageFrom(error));
     }
@@ -169,13 +177,14 @@ export function CodexPanel({
     ]);
     try {
       const response = await bridge.send({
+        ...getDrawingContext(),
         prompt, documentId, revision, elements, model: model?.id, effort, serviceTier,
       });
       if (current.current?.assistant !== assistant) return;
       setMessages(previous => previous.map(message => message.id === assistant
         ? { ...message, text: response.text || message.text }
         : message));
-      setProposal(response.proposal);
+      onProposalChange(response.proposal);
     } catch (error) {
       if (current.current?.assistant === assistant) setNotice(messageFrom(error));
     } finally {
@@ -187,13 +196,13 @@ export function CodexPanel({
   }
 
   function accept() {
-    if (!proposal || stale) return;
+    if (!proposal || stale || !canAccept) return;
     try {
       if (!onAccept(proposal)) {
         setNotice('The drawing changed. Discard this proposal and ask Codex for another.');
         return;
       }
-      setProposal(null);
+      onProposalChange(null);
       setNotice('Changes applied. You can undo the proposal in one step.');
     } catch (error) {
       setNotice(messageFrom(error));
@@ -284,13 +293,14 @@ export function CodexPanel({
             {busy && <p className="codex-working">Codex is responding…</p>}
             {proposal && (
               <section ref={review} tabIndex={-1} className="codex-proposal" aria-label="Drawing proposal">
-                <h3>Proposed changes</h3>
+                <h3>{stale ? 'Proposed changes' : 'Canvas preview'}</h3>
                 <p>{proposal.summary}</p>
                 <ul>{proposal.operations.map((operation, index) => <li key={index}>{description(operation)}</li>)}</ul>
                 {stale && <p className="codex-warning">The drawing has changed. Discard this proposal and ask again.</p>}
                 <div className="codex-proposal-actions">
-                  <button type="button" onClick={() => { setProposal(null); setNotice('Proposal discarded.'); }}>Discard</button>
-                  <button type="button" className="codex-primary" disabled={!!stale} onClick={accept}>Accept</button>
+                  {onFitPreview && <button type="button" onClick={onFitPreview}>Zoom to preview</button>}
+                  <button type="button" onClick={() => { onProposalChange(null); setNotice('Proposal discarded.'); }}>Discard</button>
+                  <button type="button" className="codex-primary" disabled={!!stale || !canAccept} onClick={accept}>Accept</button>
                 </div>
               </section>
             )}
