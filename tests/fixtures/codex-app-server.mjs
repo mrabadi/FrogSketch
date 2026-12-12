@@ -188,6 +188,16 @@ function handleLine(line) {
       event('turn/completed', { threadId: 'thread-1', turn: { id: 'stopped-turn', status: 'interrupted' } });
       break;
     case 'turn/start':
+      if (params.input[0].text === 'Two separate messages') {
+        reply(id, { turn: { id: 'turn-1' } });
+        for (const [itemId, delta] of [
+          ['commentary', 'Reviewing the '], ['commentary', 'drawing.'], ['final', 'The draft is ready.'],
+        ]) {
+          event('item/agentMessage/delta', { threadId: 'thread-1', turnId: 'turn-1', itemId, delta });
+        }
+        complete();
+        break;
+      }
       if (params.input[0].text === 'Inspect a staged preview') {
         reply(id, { turn: { id: 'turn-1' } });
         call('no-preview', 'scene_v1_preview', {});

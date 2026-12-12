@@ -36,6 +36,19 @@ test('Connect uses the local app-server and a turn streams only its own response
   assert.equal(result.proposal, null);
 });
 
+test('separate streamed Codex messages retain a paragraph break in the transcript', async t => {
+  const codex = new CodexService({ version: '0.0.0-test', command });
+  t.after(() => codex.disconnect());
+  assert.equal((await codex.connect()).status, 'connected');
+  const deltas: string[] = [];
+  codex.subscribe(event => { if (event.type === 'delta') deltas.push(event.text); });
+  const result = await codex.send({
+    prompt: 'Two separate messages', documentId: 'transcript', revision: 0, elements: [],
+  });
+  assert.equal(result.text, 'Reviewing the drawing.\n\nThe draft is ready.');
+  assert.equal(deltas.join(''), result.text);
+});
+
 test('Codex returns a reviewable scene proposal from the active revision only', async t => {
   const codex = new CodexService({
     version: '0.0.0-test',

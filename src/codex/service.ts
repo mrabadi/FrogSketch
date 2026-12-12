@@ -47,6 +47,7 @@ interface ActiveTurn {
   proposal: CodexProposal | null;
   preview?: Scene;
   text: string;
+  textItemId?: string;
   resolve(result: CodexResult): void;
   reject(error: Error): void;
   timer: ReturnType<typeof setTimeout>;
@@ -558,7 +559,14 @@ export class CodexService implements CodexBridge {
     const turn = record(params.turn);
     if (method === 'item/agentMessage/delta' && active.turnId &&
         params.turnId === active.turnId && !active.interrupted) {
-      const text = string(params.delta).slice(0, textLimit - active.text.length);
+      const delta = string(params.delta);
+      if (!delta) return;
+      const itemId = string(params.itemId);
+      const changedMessage = itemId && active.textItemId && itemId !== active.textItemId;
+      let separator = '';
+      if (changedMessage && !active.text.endsWith('\n\n')) separator = active.text.endsWith('\n') ? '\n' : '\n\n';
+      if (itemId) active.textItemId = itemId;
+      const text = (separator + delta).slice(0, textLimit - active.text.length);
       active.text += text;
       if (text) this.#emit({ type: 'delta', text });
     }
