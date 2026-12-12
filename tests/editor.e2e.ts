@@ -15,7 +15,7 @@ async function launchEditor() {
     });
     const page = await app.firstWindow();
     page.setDefaultTimeout(1800);
-    await page.waitForLoadState('domcontentloaded');
+    await page.waitForURL(url => url.pathname.endsWith('/renderer/index.html'), { waitUntil: 'domcontentloaded', timeout: 12000 });
     return {
       app,
       page,
