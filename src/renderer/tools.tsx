@@ -14,7 +14,6 @@ export const tools: { id: Tool; label: string; shortcut: string; number?: string
   { id: 'freedraw', label: 'Pen', shortcut: 'P', number: '7' },
   { id: 'text', label: 'Text', shortcut: 'T', number: '8' },
   { id: 'image', label: 'Insert image', shortcut: '9', number: '9' },
-  { id: 'frame', label: 'Frame', shortcut: 'F' },
   { id: 'eraser', label: 'Eraser', shortcut: 'E', number: '0' },
 ];
 
@@ -29,7 +28,6 @@ const icons: Record<string, ReactNode> = {
   freedraw: <><path d="m5 15-1 5 5-1L20 8l-4-4L5 15Zm9-9 4 4" /><path d="M11 20h9" /></>,
   text: <path d="M5 7V4h14v3m-7-3v16m-4 0h8" />,
   image: <><rect x="3.5" y="4.5" width="17" height="15" rx="2" /><circle cx="9" cy="9.5" r="1.2" /><path d="m5 17 5-4 2 2 4-5 4 5" /></>,
-  frame: <path d="M8 3v18M16 3v18M3 8h18M3 16h18" />,
   eraser: <path d="m7 19-4-4 9.7-9.7a2.5 2.5 0 0 1 3.5 0l3 3a2.5 2.5 0 0 1 0 3.5L12 19H7Zm1-9 8 8m-4 1h8" />,
   download: <path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4" />,
   copy: <><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" /></>,

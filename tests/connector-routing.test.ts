@@ -148,3 +148,79 @@ test('route reflow preserves a manually placed segment and discards only generat
   assert.strictEqual(route[route.indexOf(first) + 1], second);
   assert.ok(!route.some(({ x }) => x === 180 || x === 270), 'Only authored bends survive');
 });
+
+test('a dragged vertical elbow rail stretches when its bound diamond moves up and down', () => {
+  const scene = emptyScene();
+  const box = makeElement('rectangle', scene.mode, { x: 60, y: 123, width: 393, height: 232 });
+  const diamond = makeElement('diamond', scene.mode, { x: 313, y: 501, width: 185, height: 160 });
+  const start = { x: 458, y: 239 };
+  const end = { x: 503, y: 581 };
+  const rail = [{ x: 860, y: start.y }, { x: 860, y: end.y }];
+  const arrow = makeElement('arrow', scene.mode, { x: 0, y: 0, width: 860, height: 581 }, {
+    points: [start, ...rail, end], elbowWaypoints: rail,
+    startBinding: { elementId: box.id }, endBinding: { elementId: diamond.id },
+  });
+  let drawing = { ...scene, elements: [box, diamond, arrow] };
+  let endY = end.y;
+  for (const shift of [-80, -65, 103, -300, 120]) {
+    endY += shift;
+    drawing = moveElements(drawing, new Set([diamond.id]), { x: 0, y: shift });
+    const expectedPins = [rail[0], { x: 860, y: endY }];
+    const points = drawing.elements[2].points!;
+    expectSimple(points);
+    if (endY === start.y) {
+      assert.deepEqual(points[0], start);
+      assert.deepEqual(points.at(-1), { x: end.x, y: endY });
+      assert.equal(Math.max(...points.map(point => point.x)), 860);
+    } else {
+      assert.deepEqual(points, [start, ...expectedPins, { x: end.x, y: endY }]);
+    }
+    assert.deepEqual(drawing.elements[2].elbowWaypoints, expectedPins);
+  }
+  const alreadyMoved = { ...diamond, y: 421 };
+  const stale = { ...arrow, points: [start, ...rail, { x: 693.5, y: 581 }, { x: 693.5, y: 501 }, { x: end.x, y: 501 }] };
+  const repaired = moveElements({ ...scene, elements: [box, alreadyMoved, stale] }, new Set([diamond.id]), { x: 0, y: -20 });
+  assert.deepEqual(repaired.elements[2].points, [start, rail[0], { x: 860, y: 481 }, { x: end.x, y: 481 }]);
+});
+
+test('a stretched rail adds only the clearance bends needed when a shape crosses its outgoing run', () => {
+  const scene = emptyScene();
+  const box = makeElement('rectangle', scene.mode, { x: 350, y: 150, width: 230, height: 170 });
+  const diamond = makeElement('diamond', scene.mode, { x: 620, y: 390, width: 160, height: 140 });
+  const start = { x: 585, y: 235 };
+  const rail = [{ x: 939, y: 235 }, { x: 939, y: 460 }];
+  const arrow = makeElement('arrow', scene.mode, { x: 0, y: 0, width: 1000, height: 600 }, {
+    points: [start, ...rail, { x: 785, y: 460 }], elbowWaypoints: rail,
+    startBinding: { elementId: box.id }, endBinding: { elementId: diamond.id },
+  });
+  const moved = moveElements({ ...scene, elements: [box, diamond, arrow] }, new Set([diamond.id]), { x: 0, y: -224 });
+  const route = moved.elements[2].points!;
+  expectSimple(route);
+  expectOutside(route, box);
+  expectOutside(route, moved.elements[1]);
+  const headings = route.slice(1).map((point, index) => heading(route[index], point));
+  const turns = headings.slice(1).filter((point, index) => point.x !== headings[index].x || point.y !== headings[index].y);
+  assert.equal(turns.length, 4);
+  assert.deepEqual(moved.elements[2].elbowWaypoints, [rail[0], { x: 939, y: 236 }]);
+});
+
+test('releasing one pinned segment retains the neighboring edit and its shared corner', () => {
+  assert.equal(typeof connectors.removeElbowWaypoints, 'function');
+  const first = { x: 100, y: 40 };
+  const shared = { x: 100, y: 90 };
+  const last = { x: 180, y: 90 };
+  const pins = [first, shared, last];
+  const route = [{ x: 30, y: 40 }, ...pins, { x: 180, y: 130 }];
+  assert.ok(connectors.isPinnedElbowSegment(route, pins, 1));
+  assert.deepEqual(connectors.removeElbowWaypoints(route, pins, 1), [shared, last]);
+  assert.strictEqual(connectors.removeElbowWaypoints(route, pins, 0), pins);
+  assert.deepEqual(pins, [first, shared, last]);
+});
+
+test('releasing an aligned zero-span rail removes its stored pins', () => {
+  const pin = { x: 500, y: 60 };
+  const route = [{ x: 125, y: 60 }, { x: 150, y: 60 }, { x: 150, y: 35 }, { x: 500, y: 35 }, pin, { x: 400, y: 60 }];
+  assert.ok(connectors.isPinnedElbowSegment(route, [pin, pin], 3));
+  assert.deepEqual(connectors.removeElbowWaypoints(route, [pin, pin], 3), []);
+  assert.ok(!connectors.isPinnedElbowSegment(route, [pin, pin], 4));
+});

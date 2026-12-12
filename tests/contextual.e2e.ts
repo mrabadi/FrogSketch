@@ -219,6 +219,67 @@ test('changing an outline leaves a new shape unfilled and keeps an explicit fill
   });
 });
 
+test('explicit stroke and background color choices carry from a selected object to other drawing tools', async () => {
+  await withEditor(async page => {
+    const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+    const props = page.getByRole('complementary', { name: 'Properties', exact: true });
+    const surface = (await canvas.boundingBox())!;
+    const tool = (name: string) => page.getByRole('button', { name, exact: true });
+
+    await tool('Rectangle').click();
+    await props.getByRole('group', { name: 'Stroke width', exact: true }).waitFor();
+    await page.mouse.click(surface.x + 330, surface.y + 180);
+    await props.getByRole('button', { name: 'Stroke #994a55', exact: true }).click();
+    await props.getByRole('button', { name: 'Background #e6f0ec', exact: true }).click();
+    await tool('Diamond').click();
+    await page.mouse.click(surface.x + 530, surface.y + 195);
+
+    const diamond = canvas.locator('[data-kind=diamond] path');
+    assert.equal(await diamond.getAttribute('stroke'), '#994a55');
+    assert.equal(await diamond.getAttribute('fill'), '#e6f0ec');
+    await props.getByRole('button', { name: 'Stroke #356078', exact: true }).click();
+    await props.getByRole('button', { name: 'Background transparent', exact: true }).click();
+    await tool('Ellipse').click();
+    await page.mouse.click(surface.x + 560, surface.y + 350);
+    const ellipse = canvas.locator('[data-kind=ellipse] ellipse');
+    assert.equal(await ellipse.getAttribute('stroke'), '#356078');
+    assert.equal(await ellipse.getAttribute('fill'), 'transparent');
+    assert.equal(await canvas.locator('[data-kind=rectangle] rect').getAttribute('fill'), '#e6f0ec');
+  });
+});
+
+test('a shape tool remembers both its selected-object edits and its creation settings', async () => {
+  await withEditor(async page => {
+    const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+    const props = page.getByRole('complementary', { name: 'Properties', exact: true });
+    const surface = (await canvas.boundingBox())!;
+    const tool = (name: string) => page.getByRole('button', { name, exact: true });
+    const option = (group: string, name: string) =>
+      props.getByRole('group', { name: group, exact: true }).getByRole('button', { name, exact: true });
+
+    await tool('Rectangle').click();
+    await option('Stroke width', 'Bold').click();
+    await page.mouse.click(surface.x + 320, surface.y + 180);
+    await option('Stroke style', 'Dashed').click();
+    await option('Edges', 'Round').click();
+
+    await tool('Diamond').click();
+    await option('Stroke width', 'Thin').click();
+    await page.mouse.click(surface.x + 520, surface.y + 185);
+    assert.equal(await canvas.locator('[data-kind=diamond] path').getAttribute('stroke-dasharray'), null);
+
+    await tool('Rectangle').click();
+    assert.equal(await option('Stroke width', 'Bold').getAttribute('aria-pressed'), 'true');
+    assert.equal(await option('Stroke style', 'Dashed').getAttribute('aria-pressed'), 'true');
+    assert.equal(await option('Edges', 'Round').getAttribute('aria-pressed'), 'true');
+    await page.mouse.click(surface.x + 560, surface.y + 350);
+    const second = canvas.locator('[data-kind=rectangle] rect').last();
+    assert.equal(await second.getAttribute('stroke-width'), '4');
+    assert.equal(await second.getAttribute('stroke-dasharray'), '16 12');
+    assert.equal(await second.getAttribute('rx'), '12');
+  });
+});
+
 test('the outline of a selected thin rectangle stays visibly in the chosen stroke color', async () => {
   await withEditor(async page => {
     const canvas = page.getByRole('application', { name: 'Drawing canvas' });

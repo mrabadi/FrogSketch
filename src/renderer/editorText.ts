@@ -77,7 +77,6 @@ export function positionLabel(label: SceneElement, container: SceneElement): Sce
     y: center.y - label.height / 2,
     angle,
     containerId: container.id,
-    frameId: container.frameId,
   };
 }
 

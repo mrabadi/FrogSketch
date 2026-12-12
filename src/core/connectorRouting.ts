@@ -5,6 +5,7 @@ type Rectangle = { left: number; right: number; top: number; bottom: number };
 type Direction = 0 | 1 | 2 | 3;
 type Step = { column: number; row: number; heading?: Direction; cost: number; previous?: Step };
 type Terminal = { point: Point; exit: Point; heading?: Direction };
+type PinnedElbow = { points: readonly Point[]; pins: Point[] };
 
 const directions = [{ x: 1, y: 0 }, { x: 0, y: 1 }, { x: -1, y: 0 }, { x: 0, y: -1 }];
 const turnCost = 18;
@@ -225,10 +226,91 @@ function routeAround(first: Point, last: Point, start: Point | undefined, end: P
   return undefined;
 }
 
+function railAxis(first: Point, last: Point): keyof Point | undefined {
+  if (first.x === last.x && first.y !== last.y) return 'y';
+  if (first.y === last.y && first.x !== last.x) return 'x';
+}
+
+function pinnedPairIndex(points: readonly Point[], pins: readonly Point[], segmentIndex: number): number {
+  const first = points[segmentIndex];
+  const last = points[segmentIndex + 1];
+  if (!first || !last) return -1;
+  const axis = railAxis(first, last);
+  if (!axis) return -1;
+  const pair = pins.findIndex((point, index) => index + 1 < pins.length && samePoint(point, first) && samePoint(pins[index + 1], last));
+  if (pair >= 0) return pair;
+  if (pins.length === 2 && samePoint(pins[0], pins[1]) && (samePoint(first, pins[0]) || samePoint(last, pins[0]))) {
+    const alignment = railAxis(points[0], points.at(-1)!);
+    if (alignment && alignment !== axis) return 0;
+  }
+  return -1;
+}
+
+export function isPinnedElbowSegment(points: readonly Point[], pins: readonly Point[], segmentIndex: number): boolean {
+  return pinnedPairIndex(points, pins, segmentIndex) >= 0;
+}
+
+export function removeElbowWaypoints(points: readonly Point[], pins: readonly Point[], segmentIndex: number): readonly Point[] {
+  const pair = pinnedPairIndex(points, pins, segmentIndex);
+  if (pair < 0) return pins;
+  const keepStart = pinnedPairIndex(points, pins, segmentIndex - 1) === pair - 1 && pair > 0;
+  const keepEnd = pinnedPairIndex(points, pins, segmentIndex + 1) === pair + 1;
+  if (keepStart && keepEnd) return pins;
+  return pins.filter((_, index) => (index !== pair || keepStart) && (index !== pair + 1 || keepEnd));
+}
+
+export function stretchElbowWaypoints(before: PinnedElbow, after: PinnedElbow, start?: Point, end?: Point): Point[] {
+  const { points, pins } = after;
+  if (pins.length < 2 || before.pins.length !== pins.length || before.points.length < 2) return pins;
+  const last = pins.length - 1;
+  const startFacing = cardinal(start);
+  const endFacing = cardinal(end);
+  const collapsed = pins.length === 2 && samePoint(pins[0], pins[1]) && startFacing && endFacing &&
+    Math.abs(startFacing.x) === Math.abs(endFacing.x);
+  const collapsedAxis = collapsed ? (startFacing.x ? 'y' : 'x') : undefined;
+  const firstAxis = collapsedAxis ?? railAxis(pins[0], pins[1]);
+  const lastAxis = collapsedAxis ?? railAxis(pins[last - 1], pins[last]);
+  const firstPort = points[0];
+  const lastPort = points.at(-1)!;
+  const meetsRail = (pin: Point, port: Point, axis: keyof Point | undefined, facing: Point | undefined) => {
+    if (!axis || !facing) return false;
+    const across = axis === 'x' ? 'y' : 'x';
+    return facing[axis] === 0 && (pin[across] - port[across]) * facing[across] > 0;
+  };
+  const startFits = meetsRail(pins[0], firstPort, firstAxis, startFacing);
+  const endFits = meetsRail(pins[last], lastPort, lastAxis, endFacing);
+  const headJoins = firstAxis && samePoint(before.points[1], before.pins[0]) &&
+    before.points[0][firstAxis] === before.pins[0][firstAxis];
+  const tailJoins = lastAxis && samePoint(before.points.at(-2)!, before.pins[last]) &&
+    before.points.at(-1)![lastAxis] === before.pins[last][lastAxis];
+  // A single rail pinned across both ports can also repair an old route where one end grew an extra jog.
+  const sameRail = pins.length === 2 && startFits && endFits && (headJoins || tailJoins || collapsed);
+  const next = [...pins];
+  if (firstAxis && startFits && (headJoins || sameRail)) next[0] = { ...pins[0], [firstAxis]: firstPort[firstAxis] };
+  if (lastAxis && endFits && (tailJoins || sameRail)) next[last] = { ...pins[last], [lastAxis]: lastPort[lastAxis] };
+  if (!sameRail && (samePoint(next[0], next[1]) || samePoint(next[last - 1], next[last]))) return pins;
+  return next;
+}
+
+function routeCollapsedRail(first: Point, last: Point, pin: Point, start: Point | undefined, end: Point | undefined,
+  bounds: EndpointBounds): Point[] {
+  const route = routeAround(first, last, start, end, bounds) ?? routeLeg(first, last, start, end);
+  if (!start || !end || !samePoint(start, end) || samePoint(first, last)) return route;
+  const across = start.x ? 'x' : 'y';
+  const sign = start[across];
+  const outer = Math.max(...route.map(point => sign * point[across]));
+  if (sign * pin[across] <= outer) return route;
+  // At zero span a visible U would retrace itself. Draw the clearance detour out to the same rail.
+  return route.map(point => sign * point[across] === outer ? { ...point, [across]: pin[across] } : point);
+}
+
 export function routeAnchoredElbow(points: readonly Point[], start?: Point, end?: Point, bounds?: EndpointBounds): Point[] {
   if (points.length < 2) return [...points];
   const departure = cardinal(start);
   const arrival = cardinal(end);
+  if (points.length === 4 && samePoint(points[1], points[2])) {
+    return routeCollapsedRail(points[0], points[3], points[1], departure, arrival, bounds ?? {});
+  }
   const route = [points[0]];
   for (let index = 1; index < points.length; index++) {
     const first = points[index - 1];

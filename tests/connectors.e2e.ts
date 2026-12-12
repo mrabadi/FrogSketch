@@ -35,6 +35,16 @@ async function endpoints(path: Locator) {
   });
 }
 
+async function routePoints(path: Locator) {
+  return path.evaluate(item => {
+    const matrix = (item as SVGPathElement).getCTM()!;
+    return [...(item.getAttribute('d') ?? '').matchAll(/[ML](-?[\d.]+),(-?[\d.]+)/g)].map(match => {
+      const world = new DOMPoint(Number(match[1]), Number(match[2])).matrixTransform(matrix);
+      return { x: world.x, y: world.y };
+    });
+  });
+}
+
 async function dragOnCanvas(page: Page, from: [number, number], to: [number, number]) {
   const canvas = (await page.getByRole('application', { name: 'Drawing canvas' }).boundingBox())!;
   await page.mouse.move(canvas.x + from[0], canvas.y + from[1]);
@@ -69,14 +79,7 @@ test('moving a diamond and rebinding its elbow to the opposite port clears the o
     await page.mouse.click(departure.x, departure.y);
     await canvas.locator('[data-point-index]').last().waitFor();
     await dragOnCanvas(page, [305, 550], [538, 550]);
-    const route = await arrow.evaluate(item => {
-      const path = item as SVGPathElement;
-      const matrix = path.getCTM()!;
-      return [...(path.getAttribute('d') ?? '').matchAll(/[ML](-?[\d.]+),(-?[\d.]+)/g)].map(match => {
-        const world = new DOMPoint(Number(match[1]), Number(match[2])).matrixTransform(matrix);
-        return { x: world.x, y: world.y };
-      });
-    });
+    const route = await routePoints(arrow);
     assert.equal(route.length, 4, 'The side-to-side elbow should have exactly two turns');
     assert.deepEqual(route[0], attached.start);
     assert.deepEqual(route[3], { x: 535, y: 550 });
@@ -94,6 +97,62 @@ test('moving a diamond and rebinding its elbow to the opposite port clears the o
     const savedArrow = saved.elements.find((element: { type: string }) => element.type === 'arrow');
     assert.ok(savedArrow.startBinding.fixedPoint?.[0] > 1, 'The source keeps its right-side binding in Excalidraw');
     assert.ok(savedArrow.endBinding.fixedPoint?.[0] > 1, 'The saved binding reflects the new right-side port');
+  });
+});
+
+test('a dragged elbow rail keeps the same position as the attached diamond passes the box', async () => {
+  await withEditor(async page => {
+    await page.setViewportSize({ width: 1100, height: 800 });
+    const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+    const tool = (name: string) => page.getByRole('button', { name, exact: true });
+    await tool('Rectangle').click();
+    await page.getByRole('group', { name: 'Stroke width', exact: true }).waitFor();
+    await dragOnCanvas(page, [350, 150], [580, 320]);
+    await tool('Diamond').click();
+    await dragOnCanvas(page, [425, 470], [585, 610]);
+    await tool('Arrow').click();
+    await dragOnCanvas(page, [589, 235], [594, 540]);
+    const arrow = canvas.locator('[data-kind=arrow] path').first();
+    const first = { x: 585, y: 235 };
+    const checkRail = async (x: number, y: number) => assert.deepEqual(await routePoints(arrow), [
+      first, { x, y: first.y }, { x, y }, { x: 590, y },
+    ]);
+    const automaticRail = (await routePoints(arrow))[1].x;
+    await checkRail(automaticRail, 540);
+    await dragOnCanvas(page, [505, 540], [505, 460]);
+    await checkRail(automaticRail, 460);
+
+    const box = (await canvas.boundingBox())!;
+    await page.mouse.click(box.x + automaticRail, box.y + (235 + 460) / 2);
+    const handle = await canvas.locator('[data-elbow-segment="1"]').boundingBox();
+    assert.ok(handle);
+    const x = handle.x + handle.width / 2;
+    const y = handle.y + handle.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 130, y, { steps: 6 });
+    await page.mouse.up();
+    const pinned = automaticRail + 130;
+    await checkRail(pinned, 460);
+
+    await page.mouse.move(box.x + 505, box.y + 460);
+    await page.mouse.down();
+    const screenshot = process.env.FROGSKETCH_E2E_ELBOW_SCREENSHOT;
+    for (const target of [400, 236, 234, 180]) {
+      await page.mouse.move(box.x + 505, box.y + target, { steps: 8 });
+      await checkRail(pinned, target);
+      if (target === 400 && screenshot) await page.screenshot({ path: screenshot });
+    }
+    await page.mouse.move(box.x + 505, box.y + 235, { steps: 8 });
+    await page.mouse.up();
+    const aligned = await routePoints(arrow);
+    assert.deepEqual(aligned[0], first);
+    assert.deepEqual(aligned.at(-1), { x: 590, y: 235 });
+    assert.equal(Math.max(...aligned.map(point => point.x)), pinned);
+    await dragOnCanvas(page, [505, 235], [505, 380]);
+    await checkRail(pinned, 380);
+    await page.keyboard.press('Control+z');
+    assert.deepEqual(await routePoints(arrow), aligned);
   });
 });
 

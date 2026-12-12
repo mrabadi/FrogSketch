@@ -250,10 +250,6 @@ function contents(element: SceneElement, scene: Scene, pattern: string) {
   if (kind === 'text') return <TextArtwork element={element} />;
   if (kind === 'arrow' || kind === 'line' || kind === 'freedraw') return <LinearArtwork element={element} patternId={pattern} />;
   if (kind === 'image') return <ImageArtwork element={element} file={element.fileId ? scene.files[element.fileId] : undefined} />;
-  if (kind === 'frame') return <>
-    {element.name && <text y="-6" fontFamily="sans-serif" fontSize="13" fill="#52655a">{element.name}</text>}
-    <rect width={width} height={height} rx="2" fill="none" stroke="#8e9f95" strokeWidth="1" />
-  </>;
   if (kind === 'embeddable' || kind === 'unknown') return <>
     <rect width={width} height={height} rx="4" fill="#eef2ef" stroke="#8e9f95" strokeDasharray="5 3" />
     <text x="9" y={Math.min(height - 2, 22)} fill="#506456" fontFamily="sans-serif" fontSize="13">
@@ -265,15 +261,10 @@ function contents(element: SceneElement, scene: Scene, pattern: string) {
 
 export function SceneArtwork({ scene, elements = scene.elements }: { scene: Scene; elements?: readonly SceneElement[] }) {
   const prefix = `frog-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
-  const frameIds = new Map(elements.filter((element) => element.kind === 'frame')
-    .map((frame, index) => [frame.id, `${prefix}-frame-${index}`]));
   return <>
-    <defs>{elements.filter((element) => element.kind === 'frame').map((frame) =>
-      <clipPath key={frame.id} id={frameIds.get(frame.id)}><rect x={frame.x} y={frame.y} width={frame.width} height={frame.height} /></clipPath>)}</defs>
     {elements.map((element, index) => {
       const { x, y, angle, width, height, id, kind } = element;
-      const clip = element.frameId && frameIds.get(element.frameId);
-      return <g key={id} clipPath={clip ? `url(#${clip})` : undefined} data-element-id={id} data-kind={kind}>
+      return <g key={id} data-element-id={id} data-kind={kind}>
         <g transform={`translate(${x} ${y}) rotate(${angle * 180 / Math.PI} ${width / 2} ${height / 2})`}
           opacity={element.style.opacity / 100}>
           {contents(element, scene, `${prefix}-fill-${index}`)}

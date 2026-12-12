@@ -18,21 +18,21 @@ test('the compact drawing toolbar and Library have independent mouse targets wit
     await page.getByRole('button', { name: 'Codex', exact: true }).click();
     await page.getByRole('complementary', { name: 'Codex', exact: true }).waitFor();
     const toolbar = page.getByRole('toolbar', { name: 'Drawing tools', exact: true });
-    const frame = toolbar.getByRole('button', { name: 'Frame', exact: true });
+    const eraser = toolbar.getByRole('button', { name: 'Eraser', exact: true });
     const library = page.getByRole('button', { name: 'Library', exact: true });
 
     for (const width of [820, 720, 640]) {
       await page.setViewportSize({ width, height: 620 });
-      const frameBox = await frame.boundingBox();
+      const eraserBox = await eraser.boundingBox();
       const libraryBox = await library.boundingBox();
-      assert.ok(frameBox && libraryBox);
-      const separated = frameBox.x + frameBox.width <= libraryBox.x ||
-        libraryBox.x + libraryBox.width <= frameBox.x ||
-        frameBox.y + frameBox.height <= libraryBox.y ||
-        libraryBox.y + libraryBox.height <= frameBox.y;
-      assert.ok(separated, 'The Frame and Library targets overlap at ' + width + ' px');
-      await frame.click({ position: { x: frameBox.width - 3, y: frameBox.height / 2 } });
-      assert.equal(await frame.getAttribute('aria-pressed'), 'true');
+      assert.ok(eraserBox && libraryBox);
+      const separated = eraserBox.x + eraserBox.width <= libraryBox.x ||
+        libraryBox.x + libraryBox.width <= eraserBox.x ||
+        eraserBox.y + eraserBox.height <= libraryBox.y ||
+        libraryBox.y + libraryBox.height <= eraserBox.y;
+      assert.ok(separated, 'The Eraser and Library targets overlap at ' + width + ' px');
+      await eraser.click({ position: { x: eraserBox.width - 3, y: eraserBox.height / 2 } });
+      assert.equal(await eraser.getAttribute('aria-pressed'), 'true');
       await library.click({ position: { x: 3, y: libraryBox.height / 2 } });
       const panel = page.getByRole('complementary', { name: 'Drawing library', exact: true });
       await panel.waitFor();

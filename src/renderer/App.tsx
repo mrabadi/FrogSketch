@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
 import { boundsOf, centerOf, duplicateElements, makeElement, modeStyle, moveElements, routeBoundArrow, selectedElements } from '../core/scene';
-import type { Point, Scene, SceneElement, Style } from '../core/scene';
+import type { Kind, Point, Scene, SceneElement, Style } from '../core/scene';
 import { decodeDrawing, decodeLibrary, encodeLibrary } from '../core/formats';
 import { decodeClipboardScene, encodeClipboardSelection } from '../core/clipboard';
 import { parseChartData } from '../core/charts';
@@ -31,6 +31,32 @@ const libraryKey = 'frogsketch.library';
 const themeKey = 'frogsketch.theme';
 const emptySelection = () => new Set<string>();
 const icon = new URL('frog.png', document.baseURI).href;
+
+type CreationPreferences = {
+  colors: Partial<Pick<Style, 'stroke' | 'fill'>>;
+  byKind: Partial<Record<Kind, Partial<Style>>>;
+  rectangleRadius: number;
+};
+
+function emptyCreationPreferences(): CreationPreferences {
+  return { colors: {}, byKind: {}, rectangleRadius: 0 };
+}
+
+function rememberStyle(previous: CreationPreferences, targets: readonly (Kind | SceneElement)[], change: Partial<Style>) {
+  const colors = { ...previous.colors };
+  const byKind = { ...previous.byKind };
+  const entries = Object.keys(change) as (keyof Style)[];
+  for (const target of targets) {
+    const kind = typeof target === 'string' ? target : target.kind;
+    const applicable: Partial<Style> = Object.fromEntries(entries.filter(key =>
+      change[key] !== undefined && supportsStyle(target, key)).map(key => [key, change[key]]));
+    const { stroke, fill, ...other } = applicable;
+    if (stroke !== undefined) colors.stroke = stroke;
+    if (fill !== undefined) colors.fill = fill;
+    if (Object.keys(other).length) byKind[kind] = { ...byKind[kind], ...other };
+  }
+  return { ...previous, colors, byKind };
+}
 
 function loadLibrary(): SceneElement[][] {
   try {
@@ -62,8 +88,7 @@ export default function App() {
   const [textDraft, setTextDraft] = useState<TextDraft | null>(null);
   const finishedDraft = useRef<TextDraft | null>(null);
   const [canvasStyle, setCanvasStyle] = useState(false);
-  const [cornerRadius, setCornerRadius] = useState(0);
-  const [styleOverrides, setStyleOverrides] = useState<Partial<Style>>({});
+  const [creationPreferences, setCreationPreferences] = useState(emptyCreationPreferences);
   const [grid, setGrid] = useState(false);
   const [snap, setSnap] = useState(false);
   const [objectSnap, setObjectSnap] = useState(false);
@@ -90,8 +115,8 @@ export default function App() {
     : undefined;
   const selected = useMemo(() => selectedElements(scene, selection), [scene, selection]);
   const selectedIds = useMemo(() => new Set(selected.map(element => element.id)), [selected]);
-  const targetStyle = { ...modeStyle(scene.mode), ...styleOverrides };
   const activeStyleTool = textDraft ? 'text' : creationKind(tool);
+  const targetStyle = newElementStyle(activeStyleTool);
   const inspectorSelection = activeStyleTool || tool !== 'select' ? [] : selected;
   const editable = !readOnly && drawing.loaded && !drawing.busy;
   const editedText = textDraft ? scene.elements.find(element => element.id === textDraft.id) : undefined;
@@ -108,9 +133,8 @@ export default function App() {
     setTool('select');
     setTextDraft(null);
     setPointEditor(null);
-    setStyleOverrides({});
+    setCreationPreferences(emptyCreationPreferences());
     setCanvasStyle(false);
-    setCornerRadius(0);
   }, [scene.id]);
 
   useEffect(() => {
@@ -127,8 +151,17 @@ export default function App() {
 
   function changeMode(value: string) {
     drawing.setMode(value === 'sketch' ? 'sketch' : 'professional');
-    setStyleOverrides({});
-    setCornerRadius(0);
+    setCreationPreferences(emptyCreationPreferences());
+  }
+
+  function newElementStyle(kind?: Kind): Style {
+    const defaults = modeStyle(scene.mode);
+    if (!kind) return defaults;
+    const style = { ...defaults, ...creationPreferences.byKind[kind] };
+    const { stroke, fill } = creationPreferences.colors;
+    if (stroke !== undefined && supportsStyle(kind, 'stroke')) style.stroke = stroke;
+    if (fill !== undefined && supportsStyle(kind, 'fill')) style.fill = fill;
+    return style;
   }
 
   function help() {
@@ -205,6 +238,8 @@ export default function App() {
 
   function applyStyle(change: Partial<Style>) {
     if (!editable) return;
+    const targets = activeStyleTool ? [activeStyleTool] : inspectorSelection;
+    if (targets.length) setCreationPreferences(previous => rememberStyle(previous, targets, change));
     if (textDraft) {
       setTextDraft(previous => previous && {
         ...previous, style: { ...previous.style, ...change },
@@ -212,10 +247,7 @@ export default function App() {
       });
       return;
     }
-    if (!inspectorSelection.length) {
-      setStyleOverrides(previous => ({ ...previous, ...change }));
-      return;
-    }
+    if (!inspectorSelection.length) return;
     const properties = Object.keys(change) as (keyof Style)[];
     const rerouted = new Map<string, SceneElement>();
     const next = withSelection(scene, selection, element => {
@@ -253,11 +285,9 @@ export default function App() {
   }
 
   function applyEdges(radius: number) {
-    if (!editable) return;
-    if (activeStyleTool) {
-      setCornerRadius(radius);
-      return;
-    }
+    if (!editable || (activeStyleTool !== 'rectangle' && !inspectorSelection.some(element => element.kind === 'rectangle'))) return;
+    setCreationPreferences(previous => ({ ...previous, rectangleRadius: radius }));
+    if (activeStyleTool) return;
     const next = withSelection(scene, selection, element => element.kind === 'rectangle' &&
       (element.cornerRadius ?? 0) !== radius ? { ...element, cornerRadius: radius } : element);
     if (next.elements.some((element, index) => element !== scene.elements[index])) drawing.commit(next);
@@ -277,6 +307,10 @@ export default function App() {
     const primary = selected.filter(element => !element.containerId || !selected.some(parent => parent.id === element.containerId));
     if (!editable || primary.length !== 1) return;
     const original = primary[0];
+    if (original.kind === 'rectangle' && change.cornerRadius !== undefined) {
+      applyEdges(change.cornerRadius);
+      return;
+    }
     let next = scene;
     if (change.x !== undefined || change.y !== undefined) next = moveElements(scene, selection, { x: (change.x ?? original.x) - original.x, y: (change.y ?? original.y) - original.y });
     else if (change.width !== undefined || change.height !== undefined) next = resizeElements(scene, selection, original, { ...original, ...change });
@@ -390,7 +424,7 @@ export default function App() {
           setModal('chart');
           return;
         }
-        const element = textElement(scene.mode, contents.text, at ?? viewportCenter(), targetStyle);
+        const element = textElement(scene.mode, contents.text, at ?? viewportCenter(), newElementStyle('text'));
         drawing.commit({ ...scene, elements: [...scene.elements, element] });
         setSelection(new Set([element.id]));
       } else setStatus('The clipboard is empty');
@@ -441,7 +475,7 @@ export default function App() {
 
   function openText(at: Point, element?: SceneElement) {
     if (!editable) return;
-    const draft = startTextDraft(scene, at, targetStyle, element);
+    const draft = startTextDraft(scene, at, newElementStyle('text'), element);
     if (!draft) return;
     setPointEditor(null);
     setTextDraft(draft);
@@ -548,15 +582,6 @@ export default function App() {
     return true;
   }
 
-  function frameSelection(ids: ReadonlySet<string>) {
-    const box = boundsOf(selectedElements(scene, ids));
-    if (!box) return;
-    const frame = makeElement('frame', scene.mode, { x: box.x - 20, y: box.y - 25, width: box.width + 40, height: box.height + 45 }, { name: 'Frame' });
-    const updated = withSelection(scene, ids, element => ({ ...element, frameId: frame.id }));
-    drawing.commit({ ...updated, elements: [frame, ...updated.elements] });
-    setSelection(new Set([frame.id]));
-  }
-
   function labelPair(ids: ReadonlySet<string>) {
     const elements = selectedElements(scene, ids);
     const labels = elements.filter(element => element.kind === 'text' && !element.containerId && !element.locked);
@@ -623,8 +648,7 @@ export default function App() {
   function objects(ids = selectedIds): Command[] {
     const current = selectedElements(scene, ids);
     const included = new Set(current.map(item => item.id));
-    const primary = current.filter(item => !(item.containerId && included.has(item.containerId)) &&
-      !(item.frameId && included.has(item.frameId)));
+    const primary = current.filter(item => !(item.containerId && included.has(item.containerId)));
     const element = primary.length === 1 ? primary[0] : undefined;
     const grouped = current.some(item => item.groupIds.length);
     return [
@@ -635,16 +659,6 @@ export default function App() {
       } },
       { name: 'Ungroup', keys: 'Ctrl+Shift+G', disabled: !grouped || !editable, run: () => drawing.commit(withSelection(scene, ids, item => ({ ...item, groupIds: item.groupIds.slice(0, -1) }))) },
       { name: 'Arrange', children: arrange(ids), disabled: !current.length },
-      { name: 'Wrap in frame', disabled: !current.length || !editable, run: () => frameSelection(ids) },
-      { name: 'Select frame contents', disabled: !current.some(item => item.kind === 'frame'), run: () => {
-        const frames = new Set(current.filter(item => item.kind === 'frame').map(item => item.id));
-        setSelection(new Set(scene.elements.filter(item => item.frameId && frames.has(item.frameId)).map(item => item.id)));
-      } },
-      { name: 'Remove all from frame', disabled: !current.some(item => item.kind === 'frame') || !editable, run: () => {
-        const frames = new Set(current.filter(item => item.kind === 'frame').map(item => item.id));
-        drawing.commit({ ...scene, elements: scene.elements.map(item => item.frameId && frames.has(item.frameId) ? { ...item, frameId: undefined } : item) });
-      } },
-      { name: 'Remove from frame', disabled: !current.some(item => item.frameId) || !editable, run: () => drawing.commit(withSelection(scene, ids, item => ({ ...item, frameId: undefined }))) },
       { name: 'Attach label', disabled: !editable || !labelPair(ids), run: () => bindLabel(ids) },
       { name: 'Detach label', disabled: !editable || !current.some(canDetach), run: () => detachLabels(ids) },
       { name: 'Auto-size text', disabled: !current.some(item => item.kind === 'text' && !item.locked) || !editable,
@@ -721,7 +735,6 @@ export default function App() {
     { name: 'Image…', keys: '9', run: () => void chooseImage(), disabled: !editable },
     { name: 'Mermaid diagram…', run: () => setModal('mermaid'), disabled: !editable },
     { name: 'Chart from data…', run: openChart, disabled: !editable },
-    { name: 'Frame', keys: 'F', run: () => selectTool('frame'), disabled: !editable },
   ];
 
   useEffect(() => {
@@ -925,7 +938,7 @@ export default function App() {
           <Canvas
             scene={scene} selection={selection} onSelect={ids => { setSelection(ids); if (pointEditor && !ids.has(pointEditor)) setPointEditor(null); }} onCommit={drawing.commit} onDrawComplete={completeToolDrawing}
             tool={tool} temporaryPan={spacePan} viewport={viewport} onViewport={setViewport} grid={grid} snap={snap} objectSnap={objectSnap} readOnly={!editable}
-            styleOverrides={styleOverrides} cornerRadius={cornerRadius} onText={openText} editingTextId={textDraft?.id} pointEditor={pointEditor} onEditPoints={editPoints} onCropImage={openCrop}
+            newElementStyle={targetStyle} cornerRadius={creationPreferences.rectangleRadius} onText={openText} editingTextId={textDraft?.id} pointEditor={pointEditor} onEditPoints={editPoints} onCropImage={openCrop}
             onMenu={(client, point, element) => setContext({ client, point, id: element?.id })}
           />
           {!zen && <>
@@ -947,8 +960,8 @@ export default function App() {
           {editable && !zen && (canvasStyle || activeStyleTool || inspectorSelection.length > 0) && <Inspector
             mode={scene.mode} activeTool={activeStyleTool} style={textDraft?.style ?? targetStyle}
             selected={inspectorSelection} elements={scene.elements}
-            cornerRadius={cornerRadius} arrange={arrange()}
-            spacing={inspectorSelection.some(element => element.kind === 'frame') ? null : selectionSpacing(scene, selectedIds)}
+            cornerRadius={creationPreferences.rectangleRadius} arrange={arrange()}
+            spacing={selectionSpacing(scene, selectedIds)}
             onSpacing={applySpacing} actions={[
               ...objects(),
               { name: 'Delete', run: () => deleteSelection(), disabled: !inspectorSelection.length },
@@ -1005,7 +1018,11 @@ export default function App() {
       </div>
       {context && <ContextMenu at={context.client} items={contextCommands} dismiss={() => setContext(null)} />}
       {modal === 'export' && <ExportDialog scene={scene} selection={selectedIds} dismiss={() => setModal(null)} write={writeExport} copy={copyPNG} />}
-      {modal === 'convert' && <ConversionDialog scene={scene} selection={selectedIds} dismiss={() => setModal(null)} apply={next => { drawing.commit(next); setStyleOverrides({}); setStatus('Converted drawing style'); }} />}
+      {modal === 'convert' && <ConversionDialog scene={scene} selection={selectedIds} dismiss={() => setModal(null)} apply={next => {
+        drawing.commit(next);
+        if (next.mode !== scene.mode) setCreationPreferences(emptyCreationPreferences());
+        setStatus('Converted drawing style');
+      }} />}
       {modal === 'mermaid' && <MermaidDialog scene={scene} at={viewportCenter()} dismiss={() => setModal(null)} apply={drawing.commit} />}
       {modal === 'chart' && <ChartDialog scene={scene} at={viewportCenter()} initialData={chartData} dismiss={() => setModal(null)} apply={drawing.commit} />}
       {modal === 'clear' && <Dialog title="Clear canvas?" dismiss={() => setModal(null)}><p>Clear every element in this drawing?</p><div className="dialog-footer"><button type="button" onClick={() => setModal(null)}>Cancel</button><button className="primary" type="button" onClick={() => { drawing.commit({ ...scene, elements: [], files: {} }); setSelection(emptySelection()); setModal(null); }}>Clear canvas</button></div></Dialog>}

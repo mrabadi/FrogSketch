@@ -1,11 +1,11 @@
 import { convertColor, convertFillColor, type Mode } from './palette';
-import { routeAnchoredElbow } from './connectorRouting';
+import { routeAnchoredElbow, stretchElbowWaypoints } from './connectorRouting';
 
 export { paletteColors } from './palette';
 export type { Mode } from './palette';
 
 export type Kind = 'rectangle' | 'diamond' | 'ellipse' | 'arrow' | 'line' | 'freedraw' |
-  'text' | 'image' | 'frame' | 'embeddable' | 'unknown';
+  'text' | 'image' | 'embeddable' | 'unknown';
 
 export type Point = { x: number; y: number };
 export type Bounds = Point & { width: number; height: number };
@@ -37,7 +37,6 @@ export type SceneElement = Bounds & {
   angle: number;
   style: Style;
   groupIds: string[];
-  frameId?: string;
   locked?: boolean;
   text?: string;
   originalText?: string;
@@ -198,7 +197,7 @@ export type ConnectorAnchor = { element: SceneElement; point: Point; contact: Po
 type ConnectorProbe = { arrowStyle?: Style['arrowStyle']; hover?: boolean };
 const bindingGap = 5;
 const portSnapPixels = 10;
-const bindableKinds = new Set<Kind>(['rectangle', 'diamond', 'ellipse', 'image', 'text', 'embeddable', 'frame']);
+const bindableKinds = new Set<Kind>(['rectangle', 'diamond', 'ellipse', 'image', 'text', 'embeddable']);
 
 export function connectorPorts(element: SceneElement): ConnectorPort[] {
   const center = centerOf(element);
@@ -333,7 +332,7 @@ export function findConnectorAnchor(
     if (offsetX > element.width / 2 + radius || offsetY > element.height / 2 + radius) continue;
     const outline = outlineAt(element, at);
     const nearOutline = outline.distance < radius;
-    const fullShape = element.kind !== 'frame' && ((elbow && !hover) || hasSolidBindingInterior(element));
+    const fullShape = (elbow && !hover) || hasSolidBindingInterior(element);
     if (!nearOutline && !(fullShape && offsetX <= element.width / 2 && offsetY <= element.height / 2)) continue;
     const priority = nearOutline ? outline.distance : radius;
     if (priority >= closest) continue;
@@ -386,9 +385,9 @@ function connectorObstacle(arrow: SceneElement, element: SceneElement): Bounds {
   return { x: center.x - width / 2, y: center.y - height / 2, width, height };
 }
 
-export function routeBoundArrow(scene: Scene, arrow: SceneElement, targets?: ReadonlyMap<string, SceneElement>): Point[] {
+function routeBoundArrowGeometry(scene: Scene, arrow: SceneElement, targets?: ReadonlyMap<string, SceneElement>, previous?: SceneElement) {
   const points = arrow.points ?? [];
-  if (points.length < 2) return points;
+  if (points.length < 2) return { points, elbowWaypoints: arrow.elbowWaypoints };
   const attachment = (binding: SceneElement['startBinding'], endpoint: Point) => {
     if (!binding) return;
     const element = targets ? targets.get(binding.elementId) : scene.elements.find(item => item.id === binding.elementId);
@@ -402,8 +401,18 @@ export function routeBoundArrow(scene: Scene, arrow: SceneElement, targets?: Rea
   const last = points.at(-1)!;
   const start = attachment(arrow.startBinding, first);
   const end = attachment(arrow.endBinding, last);
-  return routeAnchoredElbow([first, ...(arrow.elbowWaypoints ?? []), last], start?.normal, end?.normal,
-    { startBounds: start?.bounds, endBounds: end?.bounds });
+  const elbowWaypoints = previous?.points && previous.elbowWaypoints && arrow.elbowWaypoints
+    ? stretchElbowWaypoints({ points: previous.points, pins: previous.elbowWaypoints }, { points, pins: arrow.elbowWaypoints },
+      start?.normal, end?.normal) : arrow.elbowWaypoints;
+  return {
+    points: routeAnchoredElbow([first, ...(elbowWaypoints ?? []), last], start?.normal, end?.normal,
+      { startBounds: start?.bounds, endBounds: end?.bounds }),
+    elbowWaypoints,
+  };
+}
+
+export function routeBoundArrow(scene: Scene, arrow: SceneElement, targets?: ReadonlyMap<string, SceneElement>): Point[] {
+  return routeBoundArrowGeometry(scene, arrow, targets).points;
 }
 
 function transformAttachment(point: Point, from: SceneElement, to: SceneElement): Point {
@@ -454,7 +463,7 @@ export function reflowArrowBindings(before: Scene, after: Scene): Scene {
     };
     if (route === points && !(elbow && (geometryChanged(element.startBinding) || geometryChanged(element.endBinding)))) return element;
     const updated = { ...element, points: route };
-    return elbow ? { ...updated, points: routeBoundArrow(after, updated, current) } : updated;
+    return elbow ? { ...updated, ...routeBoundArrowGeometry(after, updated, current, previous) } : updated;
   });
   return elements.some((element, index) => element !== after.elements[index]) ? { ...after, elements } : after;
 }
@@ -527,7 +536,7 @@ function intersects(element: SceneElement, point: Point, tolerance: number): boo
 
 export function hitTest(scene: Scene, point: Point, tolerance = 5, includeLocked = false): SceneElement | undefined {
   const candidates = scene.elements.filter((element) => (includeLocked || !element.locked) && intersects(element, point, tolerance));
-  return candidates.findLast((element) => element.kind !== 'frame') ?? candidates.at(-1);
+  return candidates.at(-1);
 }
 
 export function selectedElements(scene: Scene, ids: ReadonlySet<string>): SceneElement[] {
@@ -543,7 +552,6 @@ export function selectedElements(scene: Scene, ids: ReadonlySet<string>): SceneE
     for (const element of scene.elements) {
       if (selected.has(element.id)) continue;
       if (element.groupIds.some((id) => groups.has(id)) ||
-        (element.frameId && selected.has(element.frameId)) ||
         (element.containerId && selected.has(element.containerId))) {
         selected.add(element.id);
         changed = true;
@@ -587,7 +595,7 @@ export function moveElements(scene: Scene, ids: ReadonlySet<string>, delta: Poin
   if (!elements.some(changedElbow)) return moved;
   const targets = new Map(elements.map(element => [element.id, element]));
   return { ...moved, elements: elements.map((element, index) => changedElbow(element, index)
-    ? { ...element, points: routeBoundArrow(moved, element, targets) } : element) };
+    ? { ...element, ...routeBoundArrowGeometry(moved, element, targets, scene.elements[index]) } : element) };
 }
 
 export function duplicateElements(scene: Scene, ids: ReadonlySet<string>, delta: Point = { x: 20, y: 20 }): Scene {
@@ -603,7 +611,6 @@ export function duplicateElements(scene: Scene, ids: ReadonlySet<string>, delta:
       x: element.x + delta.x,
       y: element.y + delta.y,
       groupIds: element.groupIds.map((id) => groupIds.get(id)!),
-      frameId: element.frameId ? elementIds.get(element.frameId) : undefined,
       containerId: element.containerId ? elementIds.get(element.containerId) : undefined,
       startBinding: duplicateBinding(element.startBinding),
       endBinding: duplicateBinding(element.endBinding),

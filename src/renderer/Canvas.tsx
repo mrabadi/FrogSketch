@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent, WheelEvent } from 'react';
-import { boundsOf, centerOf, connectorOutward, connectorPorts, elbowPoints, findConnectorAnchor, hitTest, isClosedLine, makeElement, modeStyle, moveConnectorEnds, moveElements, rotated, routeBoundArrow, selectedElements } from '../core/scene';
+import { boundsOf, centerOf, connectorOutward, connectorPorts, elbowPoints, findConnectorAnchor, hitTest, isClosedLine, makeElement, moveConnectorEnds, moveElements, rotated, routeBoundArrow, selectedElements } from '../core/scene';
 import type { Bounds, ConnectorAnchor, Point, Scene, SceneElement, Style } from '../core/scene';
-import { simplifyElbowPath } from '../core/connectorRouting';
+import { isPinnedElbowSegment, removeElbowWaypoints, simplifyElbowPath } from '../core/connectorRouting';
 import { elbowSnapPixels, snapElbowEndpoint, snapElbowMovement } from '../core/elbowSnapping';
 import { matchSpacingGaps, type GapGuide } from '../core/gapSnap';
 import { SceneArtwork } from './Diagram';
@@ -14,6 +14,8 @@ import type { Tool } from './tools';
 export type Viewport = { x: number; y: number; zoom: number };
 export const initialViewport: Viewport = { x: 0, y: 0, zoom: 1 };
 export const limitZoom = (value: number) => Math.min(4, Math.max(0.15, value));
+const elbowHandleRadius = 5;
+const elbowHandleMinimumLength = 12;
 
 type Gesture =
   | { type: 'pan'; start: Point; viewport: Viewport }
@@ -42,7 +44,7 @@ type Props = {
   pointEditor?: string | null;
   onEditPoints?(id: string): void;
   onCropImage?(element: SceneElement): void;
-  styleOverrides?: Partial<Style>;
+  newElementStyle: Style;
   cornerRadius?: number;
   objectSnap?: boolean;
   onText?(point: Point, element?: SceneElement): void;
@@ -81,6 +83,23 @@ function pointExtent(points: Point[]): Bounds {
 
 function absolutePoints(element: SceneElement): Point[] {
   return (element.points ?? []).map(point => ({ x: element.x + point.x, y: element.y + point.y }));
+}
+
+function elbowMidpointAt(element: SceneElement, at: Point, zoom: number): number {
+  const cursor = rotated(at, centerOf(element), -element.angle);
+  const points = absolutePoints(element);
+  let best = -1;
+  let distance = (elbowHandleRadius + 1) / zoom;
+  for (let index = 1; index < points.length; index++) {
+    const start = points[index - 1];
+    const end = points[index];
+    if (Math.hypot(end.x - start.x, end.y - start.y) < elbowHandleMinimumLength / zoom) continue;
+    const gap = Math.hypot(cursor.x - (start.x + end.x) / 2, cursor.y - (start.y + end.y) / 2);
+    if (gap > distance) continue;
+    distance = gap;
+    best = index - 1;
+  }
+  return best;
 }
 
 function absoluteElbowWaypoints(element: SceneElement): Point[] {
@@ -153,7 +172,7 @@ function AnchorHint({ anchor, zoom }: { anchor: ConnectorAnchor; zoom: number })
 function selectionAt(scene: Scene, element: SceneElement, single: boolean) {
   const group = element.groupIds.at(-1);
   if (!group || single) {
-    return new Set([element.id, ...scene.elements.filter(candidate => candidate.frameId === element.id || candidate.containerId === element.id).map(candidate => candidate.id)]);
+    return new Set([element.id, ...scene.elements.filter(candidate => candidate.containerId === element.id).map(candidate => candidate.id)]);
   }
   return new Set(scene.elements.filter(candidate => candidate.groupIds.includes(group) && !candidate.locked).map(candidate => candidate.id));
 }
@@ -168,7 +187,7 @@ function gapGuidePath({ axis, from, to, cross }: GapGuide, zoom: number): string
   return 'M' + point(from, cross) + 'L' + point(to, cross) + ticks.join('');
 }
 
-export function Canvas({ scene, tool, temporaryPan, selection, onSelect, onCommit, onDrawComplete, viewport, onViewport, grid, snap, readOnly, styleOverrides, cornerRadius, objectSnap, pointEditor, onEditPoints, onCropImage, onText, editingTextId, onMenu }: Props) {
+export function Canvas({ scene, tool, temporaryPan, selection, onSelect, onCommit, onDrawComplete, viewport, onViewport, grid, snap, readOnly, newElementStyle, cornerRadius, objectSnap, pointEditor, onEditPoints, onCropImage, onText, editingTextId, onMenu }: Props) {
   const gesture = useRef<Gesture | null>(null);
   const connector = useRef<ConnectorDraft | null>(null);
   const [preview, setPreview] = useState<Scene | null>(null);
@@ -221,15 +240,8 @@ export function Canvas({ scene, tool, temporaryPan, selection, onSelect, onCommi
     return hitTest(scene, value, 6 / viewport.zoom, includeLocked);
   }
 
-  function frameFor(box: Bounds) {
-    return scene.elements.findLast(element =>
-      element.kind === 'frame' && box.x >= element.x && box.y >= element.y &&
-      box.x + box.width <= element.x + element.width && box.y + box.height <= element.y + element.height);
-  }
-
   function creationStyle(kind: Tool): Style {
-    const defaults = modeStyle(scene.mode);
-    return { ...defaults, ...styleOverrides, endHead: styleOverrides?.endHead ?? (kind === 'arrow' ? defaults.endHead : 'none') };
+    return kind === 'arrow' ? newElementStyle : { ...newElementStyle, endHead: 'none' };
   }
 
   function connectorElement(active: ConnectorDraft, bind = true, startProbe = active.points[0], endProbe = active.points.at(-1)!) {
@@ -255,7 +267,7 @@ export function Canvas({ scene, tool, temporaryPan, selection, onSelect, onCommi
       elbowWaypoints: elbow && last > 1 ? points.slice(1, -1).map(relative) : undefined,
     });
     const routed = elbow ? withLinearPoints(element, absolutePoints({ ...element, points: routeBoundArrow(scene, element) })) : element;
-    return { element: { ...routed, frameId: frameFor(routed)?.id }, target };
+    return { element: routed, target };
   }
 
   function previewConnector(active: ConnectorDraft, extra?: Point, bind = true) {
@@ -308,7 +320,6 @@ export function Canvas({ scene, tool, temporaryPan, selection, onSelect, onCommi
     const points = samples.length ? samples.map(sample => ({ x: sample.x - box.x, y: sample.y - box.y })) : undefined;
     const element = makeElement(active.tool, scene.mode, box, {
       id: active.id, style: creationStyle(active.tool), points,
-      frameId: active.tool === 'frame' ? undefined : frameFor(box)?.id,
       cornerRadius: active.tool === 'rectangle' ? cornerRadius : undefined,
     });
     return { element, target: undefined };
@@ -366,10 +377,10 @@ export function Canvas({ scene, tool, temporaryPan, selection, onSelect, onCommi
       }
     }
     const looseObjects = chosen.filter(item => !item.locked && !item.containerId);
-    if (looseObjects.length && looseObjects.every(item => item.kind !== 'arrow' && item.kind !== 'line' && item.kind !== 'frame')) {
+    if (looseObjects.length && looseObjects.every(item => item.kind !== 'arrow' && item.kind !== 'line')) {
       const selected = new Set(chosen.map(item => item.id));
       const anchors = active.scene.elements.filter(item => !selected.has(item.id) && !item.containerId &&
-        item.kind !== 'arrow' && item.kind !== 'line' && item.kind !== 'frame');
+        item.kind !== 'arrow' && item.kind !== 'line');
       const fixed = arrangementBounds({ ...active.scene, elements: anchors }, new Set(anchors.map(item => item.id)));
       const outline = boundsOf(looseObjects)!;
       const matches = matchSpacingGaps({ ...outline, x: outline.x + delta.x, y: outline.y + delta.y }, fixed, tolerance);
@@ -409,20 +420,36 @@ export function Canvas({ scene, tool, temporaryPan, selection, onSelect, onCommi
     const after = points.slice(index + 2);
     const length = last[forward] - first[forward];
     const lead = Math.sign(length) * Math.min(24, Math.abs(length) / (points.length === 2 ? 3 : 2));
-    // A drag of the first or last segment leaves a short parallel leg at its endpoint.
+    // Bound endpoints need an outward approach. Free endpoints can reach the track directly.
     if (!before.length) {
-      movedFirst[forward] += lead;
-      before.push(first, { ...first, [forward]: movedFirst[forward] });
+      before.push(first);
+      if (element.startBinding) {
+        movedFirst[forward] += lead;
+        before.push({ ...first, [forward]: movedFirst[forward] });
+      }
     }
     if (!after.length) {
-      movedLast[forward] -= lead;
-      after.push({ ...last, [forward]: movedLast[forward] }, last);
+      if (element.endBinding) {
+        movedLast[forward] -= lead;
+        after.push({ ...last, [forward]: movedLast[forward] });
+      }
+      after.push(last);
     }
     const route = simplifyElbowPath(elbowPoints([...before, movedFirst, movedLast, ...after]));
     const retained = absoluteElbowWaypoints(element).filter(point => !matches(point, first) && !matches(point, last));
     const pins = [...retained, movedFirst, movedLast];
     const waypoints = route.slice(1, -1).filter(point => pins.some(pin => matches(point, pin)));
     return updateLine(withLinearPoints(element, route, waypoints));
+  }
+
+  function releaseElbowSegment(element: SceneElement, segment: number) {
+    const { points, elbowWaypoints } = element;
+    if (!points || !elbowWaypoints?.length) return;
+    const remaining = removeElbowWaypoints(points, elbowWaypoints, segment);
+    if (remaining === elbowWaypoints) return;
+    const updated = { ...element, elbowWaypoints: remaining.length ? [...remaining] : undefined };
+    const route = routeBoundArrow(scene, updated);
+    onCommit(updateLine(withLinearPoints(updated, absolutePoints({ ...updated, points: route }))));
   }
 
   function moveLinePoint(active: Extract<Gesture, { type: 'point' }>, at: Point, bind = true) {
@@ -730,9 +757,17 @@ export function Canvas({ scene, tool, temporaryPan, selection, onSelect, onCommi
         }
         if (readOnly || tool !== 'select') return;
         const at = point(event);
+        const modifier = event.ctrlKey || event.metaKey;
+        if (editingElbow && editingLine && !modifier && !event.altKey) {
+          const segment = elbowMidpointAt(editingLine, at, viewport.zoom);
+          if (segment >= 0) {
+            event.preventDefault();
+            releaseElbowSegment(editingLine, segment);
+            return;
+          }
+        }
         const element = findElement(at, true);
         if (element?.locked) return;
-        const modifier = event.ctrlKey || event.metaKey;
         if (element?.kind === 'image') {
           onCropImage?.(element);
         } else if (element?.kind === 'line' || (element?.kind === 'arrow' && modifier)) {
@@ -769,15 +804,18 @@ export function Canvas({ scene, tool, temporaryPan, selection, onSelect, onCommi
         </>}
         {editingLine && !readOnly && editingLine.points?.map((next, index, points) => {
           const previous = points[index - 1];
-          const minimum = editingElbow ? 12 : 22;
+          const minimum = editingElbow ? elbowHandleMinimumLength : 22;
           if (!previous || Math.hypot(next.x - previous.x, next.y - previous.y) < minimum / viewport.zoom) return null;
           const unrotated = { x: editingLine.x + (next.x + previous.x) / 2, y: editingLine.y + (next.y + previous.y) / 2 };
           const at = editingLine.angle ? rotated(unrotated, centerOf(editingLine), editingLine.angle) : unrotated;
           if (editingElbow) {
             const screenEnd = rotated(next, previous, editingLine.angle);
             const axis = segmentAxis(previous, screenEnd);
+            const pinned = isPinnedElbowSegment(points, editingLine.elbowWaypoints ?? [], index - 1);
             return <circle key={index} className="transform-handle elbow-segment-handle" data-elbow-segment={index - 1}
-              data-axis={axis} cx={at.x} cy={at.y} r={5 / viewport.zoom} />;
+              data-axis={axis} data-pinned={pinned} cx={at.x} cy={at.y} r={elbowHandleRadius / viewport.zoom}>
+              <title>{pinned ? 'Drag to move this bend. Double-click to remove it.' : 'Drag to add or move a bend.'}</title>
+            </circle>;
           }
           return <circle className="transform-handle segment-handle" key={index} data-segment-index={index} cx={at.x} cy={at.y} r={4 / viewport.zoom} />;
         })}

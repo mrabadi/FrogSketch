@@ -3,7 +3,7 @@ import type { CodexElementFields, CodexOperation, CodexProposal, CodexRequest } 
 
 type Fields = Record<string, unknown>;
 
-const editableKinds = ['rectangle', 'diamond', 'ellipse', 'text', 'arrow', 'line', 'freedraw', 'frame'];
+const editableKinds = ['rectangle', 'diamond', 'ellipse', 'text', 'arrow', 'line', 'freedraw'];
 const labelKinds = ['rectangle', 'diamond', 'ellipse', 'arrow', 'line'];
 const geometryKeys = ['x', 'y', 'width', 'height'] as const;
 const appearanceKeys = ['stroke', 'fill', 'fontSize'] as const;
@@ -109,7 +109,7 @@ function checkElementFields(fields: Fields, kind: string, adding: boolean, visib
       throw new Error('Text and labels must be strings up to 4,000 characters.');
     }
     if (key === 'label' && !labelKinds.includes(kind)) throw new Error('This shape cannot have a bound label.');
-    if (key === 'text' && kind !== 'text' && kind !== 'frame') {
+    if (key === 'text' && kind !== 'text') {
       throw new Error('Use label for shape text or update the existing text element.');
     }
   }
@@ -168,7 +168,7 @@ export function validateProposal(
       onlyKeys(operation, ['type', 'element', 'ref']);
       const element = object(operation.element);
       if (typeof element.kind !== 'string' || !editableKinds.includes(element.kind)) {
-        throw new Error('Only drawing shapes, paths, frames, and text can be added.');
+        throw new Error('Only drawing shapes, paths, and text can be added.');
       }
       checkElementFields(element, element.kind, true, visible);
       if (operation.ref !== undefined) {
@@ -223,11 +223,8 @@ function changeElement(
   const { x = element.x, y = element.y, width = element.width, height = element.height } = changes;
   const next = { ...element, x, y, width, height, style: { ...element.style } };
   if (changes.text !== undefined) {
-    if (element.kind === 'frame') next.name = changes.text;
-    else {
-      next.text = changes.text;
-      next.originalText = undefined;
-    }
+    next.text = changes.text;
+    next.originalText = undefined;
   }
   if (changes.startElementId !== undefined) next.startBinding = { elementId: resolve(changes.startElementId) };
   if (changes.endElementId !== undefined) next.endBinding = { elementId: resolve(changes.endElementId) };
@@ -242,13 +239,12 @@ function changeElement(
 
 function withoutElement(elements: SceneElement[], id: string): SceneElement[] {
   return elements.filter(element => element.id !== id && element.containerId !== id).map(element => {
-    const frameId = element.frameId === id ? undefined : element.frameId;
     const startBinding = element.startBinding?.elementId === id ? undefined : element.startBinding;
     const endBinding = element.endBinding?.elementId === id ? undefined : element.endBinding;
-    if (frameId === element.frameId && startBinding === element.startBinding && endBinding === element.endBinding) {
+    if (startBinding === element.startBinding && endBinding === element.endBinding) {
       return element;
     }
-    return { ...element, frameId, startBinding, endBinding };
+    return { ...element, startBinding, endBinding };
   });
 }
 

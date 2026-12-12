@@ -39,47 +39,45 @@ test('Convert applies the target style while keeping layout, fill state, and hea
   assert.equal(professional.elements[2].style.fill, '#edcfd3');
 });
 
-test('Selecting a frame moves its text-bound child and makes an undoable independent copy', () => {
-  assert.equal(typeof Reflect.get(editor, 'selectedElements'), 'function', 'The scene must support grouped selection');
+test('Selecting a shape moves its bound label and makes an undoable independent copy', () => {
   const scene = editor.emptyScene();
-  const frame = editor.makeElement('frame', scene.mode, { x: 0, y: 0, width: 300, height: 200 });
-  const box = editor.makeElement('rectangle', scene.mode, { x: 40, y: 30, width: 60, height: 40 }, { frameId: frame.id });
+  const box = editor.makeElement('rectangle', scene.mode, { x: 40, y: 30, width: 60, height: 40 });
   const label = editor.makeElement('text', scene.mode, { x: 44, y: 34, width: 40, height: 24 }, { containerId: box.id });
-  scene.elements = [frame, box, label];
-  const ids = new Set([frame.id]);
+  scene.elements = [box, label];
+  const ids = new Set([box.id]);
 
-  assert.deepEqual(editor.selectedElements(scene, ids), [frame, box, label]);
+  assert.deepEqual(editor.selectedElements(scene, ids), [box, label]);
   const moved = editor.moveElements(scene, ids, { x: 80, y: 10 });
-  assert.equal(moved.elements[1].x, 120);
-  assert.equal(moved.elements[2].y, 44);
+  assert.equal(moved.elements[0].x, 120);
+  assert.equal(moved.elements[1].y, 44);
   assert.equal(editor.hitTest(moved, { x: 145, y: 50 })?.id, label.id);
   const copied = editor.duplicateElements(moved, ids);
-  assert.equal(copied.elements.length, 6);
-  assert.notEqual(copied.elements[3].id, frame.id);
-  assert.equal(copied.elements[4].frameId, copied.elements[3].id);
-  assert.equal(copied.elements[5].containerId, copied.elements[4].id);
+  assert.equal(copied.elements.length, 4);
+  assert.notEqual(copied.elements[2].id, box.id);
+  assert.equal(copied.elements[3].containerId, copied.elements[2].id);
 
   const history = editor.commit(editor.createHistory(scene), copied);
   assert.deepEqual(editor.undo(history).present, scene);
   assert.deepEqual(editor.redo(editor.undo(history)).present, copied);
 });
 
-test('Converting part of a drawing includes frame children and leaves the creation mode and unrelated objects alone', () => {
+test('Converting a selected arrow includes its label and leaves unrelated objects and the creation mode alone', () => {
   const scene = editor.emptyScene('sketch');
-  const frame = editor.makeElement('frame', scene.mode, { x: 0, y: 0, width: 400, height: 300 });
-  const left = editor.makeElement('arrow', scene.mode, { x: 40, y: 20, width: 100, height: 0 }, { frameId: frame.id });
+  const arrow = editor.makeElement('arrow', scene.mode, { x: 40, y: 20, width: 100, height: 0 });
+  const label = editor.makeElement('text', scene.mode, { x: 55, y: 26, width: 60, height: 25 }, { containerId: arrow.id });
   const outside = editor.makeElement('rectangle', scene.mode, { x: 500, y: 20, width: 100, height: 100 });
-  left.style.stroke = '#f783ac';
-  left.style.startHead = 'dot';
-  left.style.endHead = 'arrow';
+  arrow.style.stroke = '#f783ac';
+  arrow.style.startHead = 'dot';
+  arrow.style.endHead = 'arrow';
   outside.style.fill = '#ff00f1';
-  scene.elements = [frame, left, outside];
-  const converted = editor.convertScene(scene, 'professional', new Set([frame.id]));
+  scene.elements = [arrow, label, outside];
+  const converted = editor.convertScene(scene, 'professional', new Set([arrow.id]));
   assert.equal(converted.mode, 'sketch');
-  assert.equal(converted.elements[1].style.startHead, 'triangle');
-  assert.equal(converted.elements[1].style.endHead, 'triangle');
-  assert.equal(converted.elements[1].style.stroke, '#d5a5c0');
-  assert.equal(converted.elements[1].style.fill, 'transparent');
+  assert.equal(converted.elements[0].style.startHead, 'triangle');
+  assert.equal(converted.elements[0].style.endHead, 'triangle');
+  assert.equal(converted.elements[0].style.stroke, '#d5a5c0');
+  assert.equal(converted.elements[0].style.fill, 'transparent');
+  assert.equal(converted.elements[1].style.fontFamily, 'Helvetica');
   assert.strictEqual(converted.elements[2], outside);
 });
 

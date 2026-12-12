@@ -127,10 +127,10 @@ function readElements(request: CodexRequest, args: Fields, search: boolean): Fie
     return [id, kind, text, name].some(value => string(value).toLowerCase().includes(query));
   }) : request.elements;
   const elements = matching.slice(offset, offset + 100).map(element => {
-    const { id, kind, x, y, width, height, angle, text, name, locked, frameId, containerId } = record(element);
+    const { id, kind, x, y, width, height, angle, text, name, locked, containerId } = record(element);
     return {
       id, kind, x, y, width, height, angle, text: string(text).slice(0, 1_000), name: string(name).slice(0, 200),
-      locked, frameId, containerId,
+      locked, containerId,
     };
   });
   const next = offset + elements.length;

@@ -118,8 +118,9 @@ body { overflow: hidden; }
 .binding-port-preview { fill: var(--panel); stroke: color-mix(in srgb, var(--green) 68%, var(--panel)); stroke-width: 1.2px; vector-effect: non-scaling-stroke; }
 .point-handle[data-active=true] { fill: #388761; }
 .segment-handle { cursor: copy; fill: var(--active); stroke-dasharray: 2 2; }
-.elbow-segment-handle { fill: var(--panel); cursor: ew-resize; }
+.elbow-segment-handle { fill: var(--active); cursor: ew-resize; }
 .elbow-segment-handle[data-axis=x] { cursor: ns-resize; }
+.elbow-segment-handle[data-pinned=true] { fill: var(--panel); stroke-width: 1.8px; }
 .elbow-segment-handle:hover { fill: var(--active); stroke-width: 2px; }
 .status-line { display: flex; gap: 10px; align-items: center; position: absolute; left: 103px; bottom: 18px; max-width: calc(100% - 290px); font-size: 12px; z-index: 1; pointer-events: none; }
 .status-line > :not(:empty), .exit-zen { display: block; color: var(--ink); background: var(--panel); padding: 6px 8px; border: 1px solid var(--line); border-radius: 7px; box-shadow: var(--shadow); }

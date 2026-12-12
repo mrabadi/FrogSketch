@@ -5,7 +5,7 @@ type DrawingFormat = 'rbbt' | 'excalidraw';
 const imageMediaType = /^image\/(?:png|jpeg|webp|gif|bmp|svg\+xml|avif|x-icon)$/i;
 const colorPattern = /^(?:#[0-9a-f]{3,8}|(?:rgba?|hsla?)\([0-9.,% /+-]+\)|[a-z]+)$/i;
 const maxDrawingBytes = 128 * 1024 * 1024;
-const kinds = new Set<Kind>(['rectangle', 'diamond', 'ellipse', 'arrow', 'line', 'freedraw', 'text', 'image', 'frame', 'embeddable', 'unknown']);
+const kinds = new Set<Kind>(['rectangle', 'diamond', 'ellipse', 'arrow', 'line', 'freedraw', 'text', 'image', 'embeddable', 'unknown']);
 const heads = new Set<Head>(['none', 'arrow', 'triangle', 'triangle_outline', 'bar', 'dot', 'diamond', 'diamond_outline',
   'circle', 'circle_outline', 'crowfoot_one', 'crowfoot_many', 'crowfoot_one_or_many']);
 const fontIds = new Map([
@@ -86,13 +86,13 @@ function readElement(input: unknown, mode: Mode, legacy: boolean): SceneElement 
   const data = record(input);
   const rawKind = legacy ? data.type : data.kind;
   if (typeof rawKind !== 'string' || !Object.keys(data).length) throw new Error('The scene contains an invalid drawing object.');
-  const kind = rawKind === 'iframe' ? 'embeddable' : rawKind === 'magicframe' ? 'frame' :
+  const kind = rawKind === 'iframe' ? 'embeddable' :
     kinds.has(rawKind as Kind) ? rawKind as Kind : 'unknown';
   const width = finite(data.width);
   const height = finite(data.height);
   const crop = record(data.crop);
   const imageScale = legacy ? data.scale : data.imageScale;
-  const original = legacy ? data : record(data.legacy);
+  const original = without(legacy ? data : record(data.legacy), ['frameId']);
   const defaults = modeStyle(mode);
   const font = str(data.fontFamilyName) || fontIds.get(finite(data.fontFamily, -1));
   const style = legacy ? sharedStyle({
@@ -111,7 +111,6 @@ function readElement(input: unknown, mode: Mode, legacy: boolean): SceneElement 
     angle: finite(data.angle),
     groupIds: Array.isArray(data.groupIds) ? data.groupIds.filter((value): value is string => typeof value === 'string') : [],
     style,
-    frameId: optionalString(data.frameId),
     containerId: optionalString(data.containerId),
     fileId: optionalString(data.fileId),
     text: typeof data.text === 'string' ? data.text : undefined,
@@ -137,6 +136,26 @@ function readElement(input: unknown, mode: Mode, legacy: boolean): SceneElement 
     } : undefined,
     legacy: Object.keys(original).length ? original : undefined,
   };
+}
+
+function readElements(inputs: unknown[], mode: Mode, legacy: boolean): SceneElement[] {
+  const discarded = new Set<string>();
+  const elements = inputs.flatMap(input => {
+    const data = record(input);
+    const kind = legacy ? data.type : data.kind;
+    if (kind !== 'frame' && kind !== 'magicframe') return [readElement(data, mode, legacy)];
+    const id = optionalString(data.id);
+    if (id) discarded.add(id);
+    return [];
+  });
+  if (!discarded.size) return elements;
+  const missing = (id?: string) => !!id && discarded.has(id);
+  return elements.map(element => ({
+    ...element,
+    containerId: missing(element.containerId) ? undefined : element.containerId,
+    startBinding: missing(element.startBinding?.elementId) ? undefined : element.startBinding,
+    endBinding: missing(element.endBinding?.elementId) ? undefined : element.endBinding,
+  }));
 }
 
 function filesFrom(input: unknown, legacy: boolean): Record<string, SceneFile> {
@@ -165,7 +184,7 @@ function nativeScene(data: RecordData): Scene {
     id: str(scene.id) || crypto.randomUUID(),
     mode,
     background: color(scene.background, '#ffffff'),
-    elements: scene.elements.map((element) => readElement(element, mode, false)),
+    elements: readElements(scene.elements, mode, false),
     files: filesFrom(scene.files, false),
     legacy: scene.legacy ? record(scene.legacy) : undefined,
   };
@@ -179,7 +198,7 @@ function legacyScene(data: RecordData): Scene {
   return {
     ...emptyScene(mode),
     background: color(settings.viewBackgroundColor, '#ffffff'),
-    elements: data.elements.filter((item) => !record(item).isDeleted).map((item) => readElement(item, mode, true)),
+    elements: readElements(data.elements.filter(item => !record(item).isDeleted), mode, true),
     files: filesFrom(data.files, true),
     legacy: without(data, ['elements', 'files']),
   };
@@ -208,13 +227,13 @@ function legacyElement(element: SceneElement, index: number, boundElements: Arra
   const fontId = [...fontIds].find(([, name]) => name === style.fontFamily)?.[0] ??
     (typeof legacy?.fontFamily === 'number' ? legacy.fontFamily : 2);
   const type = element.kind === 'unknown' ? str(legacy?.type, 'rectangle') : element.kind === 'embeddable' &&
-    legacy?.type === 'iframe' ? 'iframe' : element.kind === 'frame' && legacy?.type === 'magicframe' ? 'magicframe' : element.kind;
+    legacy?.type === 'iframe' ? 'iframe' : element.kind;
   const common = {
     ...legacy, type, id: element.id,
     x: element.x, y: element.y, width: element.width, height: element.height, angle: element.angle,
     strokeColor: style.stroke, backgroundColor: style.fill, strokeWidth: style.strokeWidth,
     strokeStyle: style.strokeStyle, roughness: style.roughness, opacity: style.opacity, fillStyle: style.fillStyle,
-    groupIds: element.groupIds, frameId: element.frameId ?? null, boundElements,
+    groupIds: element.groupIds, boundElements,
     locked: !!element.locked, isDeleted: false, link: element.link ?? null,
     index: `c${index.toString(36).padStart(3, '0')}`,
     version: finite(legacy?.version, 1),
@@ -245,7 +264,6 @@ function legacyElement(element: SceneElement, index: number, boundElements: Arra
   };
   if (element.kind === 'image') return { ...common, fileId: element.fileId ?? null,
     status: 'saved', scale: element.imageScale ?? [1, 1], crop: element.crop ?? null };
-  if (element.kind === 'frame') return { ...common, name: element.name ?? null };
   return common;
 }
 
@@ -284,7 +302,7 @@ export function decodeLibrary(bytes: Uint8Array): SceneElement[][] {
   }
   return items.flatMap((item) => {
     const elements = Array.isArray(item) ? item : record(item).elements;
-    return Array.isArray(elements) ? [elements.map((element) => readElement(element, 'professional', true))] : [];
+    return Array.isArray(elements) ? [readElements(elements, 'professional', true)] : [];
   });
 }
 

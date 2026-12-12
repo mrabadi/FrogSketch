@@ -10,7 +10,6 @@ export function withoutElements(scene: Scene, selection: ReadonlySet<string>) {
   const ids = new Set(selectedElements(scene, selection).map(element => element.id));
   return { ...scene, elements: scene.elements.filter(element => !ids.has(element.id)).map(element => ({
     ...element,
-    frameId: element.frameId && ids.has(element.frameId) ? undefined : element.frameId,
     containerId: element.containerId && ids.has(element.containerId) ? undefined : element.containerId,
     startBinding: element.startBinding && ids.has(element.startBinding.elementId) ? undefined : element.startBinding,
     endBinding: element.endBinding && ids.has(element.endBinding.elementId) ? undefined : element.endBinding,
@@ -57,7 +56,7 @@ function arrangementUnits(scene: Scene, selection: ReadonlySet<string>) {
     return leader;
   }
   for (const element of chosen) {
-    const neighbors = [element.containerId, element.frameId];
+    const neighbors = [element.containerId];
     for (const group of element.groupIds) {
       const owner = groupOwners.get(group);
       if (owner) neighbors.push(owner);
@@ -77,8 +76,7 @@ function arrangementUnits(scene: Scene, selection: ReadonlySet<string>) {
   }
   return [...groups.values()].map((elements) => {
     const ids = new Set(elements.map(element => element.id));
-    const outer = elements.filter(element =>
-      !(element.containerId && ids.has(element.containerId)) && !(element.frameId && ids.has(element.frameId)));
+    const outer = elements.filter(element => !(element.containerId && ids.has(element.containerId)));
     return { ids, bounds: boundsOf(outer.length ? outer : elements)! };
   });
 }

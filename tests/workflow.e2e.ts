@@ -359,9 +359,91 @@ test('moving a dogleg’s middle segment back near its endpoint track straighten
     await page.mouse.up();
   }
   await moveSegment(0, 30);
-  assert.equal(await path.getAttribute('d'), 'M0,0L24,0L24,30L216,30L216,0L240,0');
-  await moveSegment(2, -27);
+  assert.equal(await path.getAttribute('d'), 'M0,0L0,30L240,30L240,0', 'Free endpoints only need two turns to reach the edited segment');
+  await moveSegment(1, -27);
   assert.equal(await path.getAttribute('d'), 'M0,0L240,0');
   await page.keyboard.press('Control+z');
-  assert.equal(await path.getAttribute('d'), 'M0,0L24,0L24,30L216,30L216,0L240,0');
+  assert.equal(await path.getAttribute('d'), 'M0,0L0,30L240,30L240,0');
+}));
+
+test('double-clicking an edited segment removes a dogleg and restores a straight elbow', () => withEditor(async page => {
+  const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+  await page.getByRole('button', { name: 'Arrow', exact: true }).click();
+  await page.getByRole('group', { name: 'Arrow type', exact: true }).waitFor();
+  await drag(page, 330, 200, 240, 0);
+  const path = canvas.locator('[data-kind=arrow] g[stroke] > path').first();
+  const segments = canvas.locator('[data-elbow-segment]');
+  const box = (await segments.first().boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 50, { steps: 5 });
+  await page.mouse.up();
+  const dogleg = await path.getAttribute('d');
+  assert.equal(dogleg, 'M0,0L0,50L240,50L240,0');
+  await segments.nth(1).dblclick();
+  assert.equal(await path.getAttribute('d'), 'M0,0L240,0');
+  assert.equal(await page.getByRole('textbox', { name: 'Edit canvas text' }).count(), 0);
+  await page.keyboard.press('Control+z');
+  assert.equal(await path.getAttribute('d'), dogleg);
+  await page.keyboard.press('Control+Shift+z');
+  assert.equal(await path.getAttribute('d'), 'M0,0L240,0');
+}));
+
+test('removing a bend keeps the turns required by two right-side attachments', () => withEditor(async page => {
+  await page.setViewportSize({ width: 1100, height: 760 });
+  const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+  const tool = (name: string) => page.getByRole('button', { name, exact: true });
+  await tool('Rectangle').click();
+  await page.getByRole('group', { name: 'Stroke width', exact: true }).waitFor();
+  await drag(page, 335, 150, 180, 120);
+  await tool('Diamond').click();
+  await drag(page, 360, 395, 190, 110);
+  await tool('Arrow').click();
+  await drag(page, 522, 210, 35, 240);
+  const path = canvas.locator('[data-kind=arrow] g[stroke] > path').first();
+  const automatic = await path.getAttribute('d');
+  assert.equal(automatic?.match(/L/g)?.length, 3, 'The two right-facing ports require a U route');
+  const middle = canvas.locator('[data-elbow-segment="1"]');
+  const box = (await middle.boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 75, y, { steps: 5 });
+  await page.mouse.up();
+  assert.notEqual(await path.getAttribute('d'), automatic);
+  await middle.dblclick();
+  assert.equal(await path.getAttribute('d'), automatic);
+
+  await middle.dblclick();
+  assert.equal(await path.getAttribute('d'), automatic, 'An automatic turn that the route still needs cannot be cleared');
+}));
+
+test('removing one edited bend keeps the other edited segment pinned', () => withEditor(async page => {
+  const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+  await page.getByRole('button', { name: 'Arrow', exact: true }).click();
+  await page.getByRole('group', { name: 'Arrow type', exact: true }).waitFor();
+  await drag(page, 330, 200, 240, 0);
+  const path = canvas.locator('[data-kind=arrow] g[stroke] > path').first();
+  const segments = canvas.locator('[data-elbow-segment]');
+  async function moveFirstSegment(dx: number, dy: number) {
+    const box = (await segments.first().boundingBox())!;
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y + dy, { steps: 5 });
+    await page.mouse.up();
+  }
+  await moveFirstSegment(0, 80);
+  await moveFirstSegment(40, 0);
+  const pinned = canvas.locator('[data-elbow-segment][data-pinned=true]');
+  assert.equal(await pinned.count(), 2);
+  const vertical = canvas.locator('[data-elbow-segment][data-pinned=true][data-axis=y]');
+  const fixedX = await vertical.getAttribute('cx');
+  await canvas.locator('[data-elbow-segment][data-pinned=true][data-axis=x]').dblclick();
+  assert.equal(await pinned.count(), 1);
+  assert.equal(await vertical.getAttribute('cx'), fixedX);
+  await vertical.dblclick();
+  assert.equal(await path.getAttribute('d'), 'M0,0L240,0');
 }));

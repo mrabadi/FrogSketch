@@ -13,7 +13,7 @@ const textStyles = new Set<keyof Style>(['fontFamily', 'fontSize', 'textAlign'])
 const arrowStyles = new Set<keyof Style>(['arrowStyle', 'startHead', 'endHead']);
 
 export function creationKind(tool: Tool): Kind | undefined {
-  if (['rectangle', 'diamond', 'ellipse', 'line', 'arrow', 'freedraw', 'text', 'frame', 'embeddable'].includes(tool)) return tool as Kind;
+  if (['rectangle', 'diamond', 'ellipse', 'line', 'arrow', 'freedraw', 'text', 'embeddable'].includes(tool)) return tool as Kind;
   return undefined;
 }
 
@@ -284,7 +284,6 @@ export function Inspector({
           <DecimalField name="Height" min={1} value={element.height} change={height => onElement({ height })} />
           <DecimalField name="Rotation (°)" value={element.angle * 180 / Math.PI} change={angle => onElement({ angle: angle * Math.PI / 180 })} />
           {element.kind === 'rectangle' && <DecimalField name="Corner radius" min={0} value={element.cornerRadius ?? 0} change={cornerRadius => onElement({ cornerRadius })} />}
-          {element.kind === 'frame' && <label className="full-field">Frame name<input defaultValue={element.name ?? ''} key={element.id} onBlur={event => onElement({ name: event.target.value })} /></label>}
         </div>
       </details>}
     </>}
