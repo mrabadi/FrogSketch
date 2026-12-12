@@ -54,6 +54,7 @@ async function save(page: Page, app: ElectronApplication, profile: string): Prom
   }, target);
   await command(page, 'File', 'Save');
   await page.getByText('Saved Labels.rbbt', { exact: true }).waitFor();
+  await page.getByLabel('Unsaved changes', { exact: true }).waitFor({ state: 'detached' });
   return JSON.parse(await readFile(target, 'utf8')).scene as Scene;
 }
 
@@ -211,5 +212,77 @@ test('editing text styles keeps the draft open and commits a style-only edit on 
     assert.equal(saved.elements.length, 1);
     assert.equal(saved.elements[0].text, 'Style me');
     assert.equal(saved.elements[0].style.fontSize, 34);
+  });
+});
+
+test('shape labels edit as bare text in the outline color and preserve an existing custom color', async () => {
+  await withEditor(async (page, app, profile) => {
+    const scene = emptyScene('professional');
+    const first = makeElement('rectangle', scene.mode, { x: 275, y: 190, width: 170, height: 125 });
+    const second = makeElement('ellipse', scene.mode, { x: 500, y: 190, width: 160, height: 125 });
+    first.style.stroke = '#427f54';
+    first.style.fill = '#e3eeb0';
+    second.style.stroke = '#c37517';
+    const custom = makeElement('text', scene.mode, { x: 540, y: 240, width: 80, height: 25 }, {
+      text: 'Custom', containerId: second.id,
+    });
+    custom.style.stroke = '#7245a7';
+    scene.elements = [first, second, custom];
+    const filename = path.join(profile, 'Labels.rbbt');
+    await writeFile(filename, encodeDrawing(scene, 'rbbt'));
+    await app.evaluate(({ dialog }, file) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
+    }, filename);
+    await command(page, 'File', 'Open…');
+
+    const edit = async (id: string) => {
+      const target = page.locator('[data-element-id="' + id + '"]');
+      await target.waitFor();
+      const bounds = await target.boundingBox();
+      assert.ok(bounds);
+      await page.mouse.dblclick(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+      return page.getByLabel('Edit canvas text', { exact: true });
+    };
+    const editor = await edit(first.id);
+    const appearance = await editor.evaluate(element => {
+      const style = getComputedStyle(element);
+      return {
+        background: style.backgroundColor, border: style.borderTopWidth, outline: style.outlineStyle,
+        shadow: style.boxShadow, resize: style.resize, padding: style.padding,
+        ink: style.color, caret: style.caretColor,
+      };
+    });
+    assert.deepEqual(appearance, {
+      background: 'rgba(0, 0, 0, 0)', border: '0px', outline: 'none',
+      shadow: 'none', resize: 'none', padding: '0px', ink: 'rgb(66, 127, 84)', caret: 'rgb(66, 127, 84)',
+    });
+    await editor.fill('Inherited');
+    await editor.press('Control+Enter');
+
+    await edit(second.id);
+    assert.equal(await editor.inputValue(), 'Custom');
+    assert.equal(await editor.evaluate(element => getComputedStyle(element).color), 'rgb(114, 69, 167)');
+    await editor.fill('Still custom');
+    await editor.press('Control+Enter');
+    const saved = await save(page, app, profile);
+    assert.equal(saved.elements.find(element => element.containerId === first.id)?.style.stroke, '#427f54');
+    const inherited = saved.elements.find(element => element.containerId === first.id);
+    assert.ok(inherited);
+    assert.equal(inherited.textFollowsStroke, true);
+    assert.equal(saved.elements.find(element => element.containerId === second.id)?.style.stroke, '#7245a7');
+    assert.equal(saved.elements.find(element => element.id === first.id)?.style.fill, '#e3eeb0');
+
+    await edit(first.id);
+    const properties = page.getByRole('complementary', { name: 'Properties', exact: true });
+    await properties.getByRole('button', { name: 'Stroke', exact: true }).click();
+    const picker = page.getByRole('dialog', { name: 'Stroke colors', exact: true });
+    const hex = picker.getByRole('textbox', { name: 'Hex code', exact: true });
+    await hex.fill('365eaa');
+    await hex.press('Enter');
+    await editor.press('Control+Enter');
+    const updated = (await save(page, app, profile)).elements.find(element => element.id === inherited.id);
+    assert.ok(updated);
+    assert.equal(updated.style.stroke, '#365eaa');
+    assert.equal(updated.textFollowsStroke, false);
   });
 });

@@ -94,6 +94,8 @@ function readElement(input: unknown, mode: Mode, legacy: boolean): SceneElement 
     fileId: optionalString(data.fileId),
     text: typeof data.text === 'string' ? data.text : undefined,
     originalText: typeof data.originalText === 'string' ? data.originalText : undefined,
+    fillFollowsStroke: typeof data.fillFollowsStroke === 'boolean' ? data.fillFollowsStroke : undefined,
+    textFollowsStroke: typeof data.textFollowsStroke === 'boolean' ? data.textFollowsStroke : undefined,
     verticalAlign: data.verticalAlign === 'top' || data.verticalAlign === 'middle' || data.verticalAlign === 'bottom'
       ? data.verticalAlign : undefined,
     points: Array.isArray(data.points) ? data.points.map(point) : undefined,
@@ -195,6 +197,8 @@ function legacyElement(element: SceneElement, index: number, boundElements: Arra
     index: `c${index.toString(36).padStart(3, '0')}`,
     version: finite(legacy?.version, 1),
     versionNonce: finite(legacy?.versionNonce, 0),
+    fillFollowsStroke: element.fillFollowsStroke,
+    textFollowsStroke: element.textFollowsStroke,
     seed: finite(legacy?.seed, 1),
     updated: finite(legacy?.updated, 1),
     roundness: element.cornerRadius ? { ...record(legacy?.roundness), type: 3, value: element.cornerRadius } : null,

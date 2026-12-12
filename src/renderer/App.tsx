@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
-import { boundsOf, duplicateElements, elbowPoints, makeElement, modeStyle, moveElements, selectedElements } from '../core/scene';
+import { boundsOf, centerOf, creationStyleWithFill, duplicateElements, elbowPoints, makeElement, moveElements, selectedElements } from '../core/scene';
+import { matchingFill } from '../core/palette';
 import type { Point, Scene, SceneElement, Style } from '../core/scene';
 import { decodeDrawing, decodeLibrary, encodeLibrary } from '../core/formats';
 import { decodeClipboardScene, encodeClipboardSelection } from '../core/clipboard';
@@ -19,7 +20,7 @@ import { creationKind, Inspector, supportsStyle } from './Inspector';
 import { MermaidDialog } from './MermaidDialog';
 import { ConversionDialog, Dialog, ExportDialog } from './WorkDialogs';
 import { acceptsLabel, authoredText, autoSizeText, boundLabel, draftTextElement, positionLabel, startTextDraft, type TextDraft } from './editorText';
-import { alignElements, appendCopy, arrangeableObjectCount, distributeElements, flipElements, imageData, orderElements, resizeElements, textElement, withSelection, withoutElements } from './editorActions';
+import { alignElements, appendCopy, arrangeableObjectCount, distributeElements, flipElements, imageData, orderElements, resizeElements, rotateElements, selectionSpacing, textElement, withSelection, withoutElements } from './editorActions';
 import { Icon, ToolDock, tools } from './tools';
 import type { Tool } from './tools';
 import { bytes, chooseAttachment, errorMessage, fileStem, saveDownload, useDrawingDocument } from './useDocument';
@@ -90,15 +91,15 @@ export default function App() {
     : undefined;
   const selected = useMemo(() => selectedElements(scene, selection), [scene, selection]);
   const selectedIds = useMemo(() => new Set(selected.map(element => element.id)), [selected]);
-  const targetStyle = { ...modeStyle(scene.mode), ...styleOverrides };
+  const targetStyle = creationStyleWithFill(scene.mode, styleOverrides);
   const activeStyleTool = textDraft ? 'text' : creationKind(tool);
   const inspectorSelection = activeStyleTool || tool !== 'select' ? [] : selected;
   const editable = !readOnly && drawing.loaded && !drawing.busy;
   const editedText = textDraft ? scene.elements.find(element => element.id === textDraft.id) : undefined;
   const textPreview = textDraft ? draftTextElement(scene, textDraft, editedText) : undefined;
   const editingText = !!textDraft;
-  const textEditorWidth = textPreview ? Math.max(112, (textPreview.width + 12) * viewport.zoom) : 0;
-  const textEditorHeight = textPreview ? Math.max(34, (textPreview.height + 10) * viewport.zoom) : 0;
+  const textEditorWidth = textPreview ? Math.max(20, (textPreview.width + 4) * viewport.zoom) : 0;
+  const textEditorHeight = textPreview ? Math.max(14, (textPreview.height + 1) * viewport.zoom) : 0;
   const artwork = scene.elements.length > 0;
   const title = drawing.file?.name ?? 'Untitled';
 
@@ -206,7 +207,10 @@ export default function App() {
   function applyStyle(change: Partial<Style>) {
     if (!editable) return;
     if (textDraft) {
-      setTextDraft(previous => previous && { ...previous, style: { ...previous.style, ...change } });
+      setTextDraft(previous => previous && {
+        ...previous, style: { ...previous.style, ...change },
+        textFollowsStroke: previous.containerId && change.stroke !== undefined ? false : previous.textFollowsStroke,
+      });
       return;
     }
     if (!inspectorSelection.length) {
@@ -216,9 +220,22 @@ export default function App() {
     const properties = Object.keys(change) as (keyof Style)[];
     const rerouted = new Map<string, SceneElement>();
     const next = withSelection(scene, selection, element => {
-      const applicable = properties.filter(property => supportsStyle(element, property) && change[property] !== element.style[property]);
-      if (!applicable.length) return element;
-      const update = { ...element, style: { ...element.style, ...Object.fromEntries(applicable.map(property => [property, change[property]])) } };
+      const hasSelectedContainer = !!element.containerId && selectedIds.has(element.containerId);
+      const applicable = properties.filter(property => supportsStyle(element, property) &&
+        (property !== 'stroke' || !hasSelectedContainer || element.textFollowsStroke === true) &&
+        change[property] !== element.style[property]);
+      const manualFill = change.fill !== undefined && supportsStyle(element, 'fill') && element.fillFollowsStroke === true;
+      const manualText = change.stroke !== undefined && !!element.containerId && !hasSelectedContainer && element.textFollowsStroke === true;
+      if (!applicable.length && !manualFill && !manualText) return element;
+      const style = { ...element.style, ...Object.fromEntries(applicable.map(property => [property, change[property]])) };
+      if (element.fillFollowsStroke && applicable.includes('stroke') && change.fill === undefined) {
+        style.fill = matchingFill(style.stroke, scene.mode);
+      }
+      const update = {
+        ...element, style,
+        ...(manualFill ? { fillFollowsStroke: false } : {}),
+        ...(manualText ? { textFollowsStroke: false } : {}),
+      };
       if (element.kind === 'arrow' && applicable.includes('arrowStyle') &&
           (element.style.arrowStyle === 'elbow' || update.style.arrowStyle === 'elbow')) {
         const endpoints = element.points && element.points.length >= 2 ? [element.points[0], element.points.at(-1)!] :
@@ -268,6 +285,7 @@ export default function App() {
     let next = scene;
     if (change.x !== undefined || change.y !== undefined) next = moveElements(scene, selection, { x: (change.x ?? original.x) - original.x, y: (change.y ?? original.y) - original.y });
     else if (change.width !== undefined || change.height !== undefined) next = resizeElements(scene, selection, original, { ...original, ...change });
+    else if (change.angle !== undefined) next = rotateElements(scene, selection, centerOf(original), change.angle - original.angle);
     else if (Object.entries(change).some(([key, value]) => original[key as keyof SceneElement] !== value)) {
       next = withSelection(scene, selection, element => element.id === original.id ? { ...element, ...change } : element);
     }
@@ -442,7 +460,8 @@ export default function App() {
     if (restoreFocus) workspace.current?.querySelector<SVGSVGElement>('.drawing-canvas')?.focus({ preventScroll: true });
     if (cancel || textDraft.sceneId !== scene.id || !editable) return;
     const original = scene.elements.find(element => element.id === textDraft.id);
-    const unchangedStyle = original && (Object.keys(original.style) as (keyof Style)[])
+    const unchangedStyle = original && original.textFollowsStroke === textDraft.textFollowsStroke &&
+      (Object.keys(original.style) as (keyof Style)[])
       .every(key => original.style[key] === textDraft.style[key]);
     const container = scene.elements.find(element => element.id === textDraft.containerId);
     if (original?.locked || container?.locked || (textDraft.id && !original) ||
@@ -576,9 +595,13 @@ export default function App() {
   function detachLabels(ids: ReadonlySet<string>) {
     drawing.commit(withSelection(scene, ids, item => {
       if (!canDetach(item)) return item;
-      const next = autoSizeText(scene, { ...item, containerId: undefined, verticalAlign: undefined });
+      const next = autoSizeText(scene, { ...item, containerId: undefined, verticalAlign: undefined, textFollowsStroke: undefined });
       return { ...next, x: item.x + (item.width - next.width) / 2, y: item.y + (item.height - next.height) / 2 };
     }));
+  }
+
+  function applySpacing(axis: 'x' | 'y', gap?: number, ids = selectedIds) {
+    if (editable) drawing.commit(distributeElements(scene, ids, axis, gap));
   }
 
   function arrange(ids = selectedIds): Command[] {
@@ -597,8 +620,8 @@ export default function App() {
       { name: 'Align top', run: () => drawing.commit(alignElements(scene, ids, 'top')), disabled: units < 2 || !editable },
       { name: 'Align centers vertically', run: () => drawing.commit(alignElements(scene, ids, 'y-center')), disabled: units < 2 || !editable },
       { name: 'Align bottom', run: () => drawing.commit(alignElements(scene, ids, 'bottom')), disabled: units < 2 || !editable },
-      { name: 'Distribute horizontally', run: () => drawing.commit(distributeElements(scene, ids, 'x')), disabled: units < 3 || !editable },
-      { name: 'Distribute vertically', run: () => drawing.commit(distributeElements(scene, ids, 'y')), disabled: units < 3 || !editable },
+      { name: 'Distribute horizontally', keys: 'Alt+H', run: () => applySpacing('x', undefined, ids), disabled: units < 3 || !editable },
+      { name: 'Distribute vertically', keys: 'Alt+V', run: () => applySpacing('y', undefined, ids), disabled: units < 3 || !editable },
     ];
   }
 
@@ -742,6 +765,12 @@ export default function App() {
             return;
           }
         }
+      }
+      if (event.altKey && !ctrl && (event.code === 'KeyH' || event.code === 'KeyV') &&
+        editable && arrangeableObjectCount(scene, selectedIds) >= 3) {
+        event.preventDefault();
+        applySpacing(event.code === 'KeyH' ? 'x' : 'y');
+        return;
       }
       if (!ctrl && !event.altKey) {
         if (['delete', 'backspace'].includes(key) && selected.length) { event.preventDefault(); deleteSelection(); return; }
@@ -923,7 +952,9 @@ export default function App() {
           {editable && !zen && (canvasStyle || activeStyleTool || inspectorSelection.length > 0) && <Inspector
             mode={scene.mode} activeTool={activeStyleTool} style={textDraft?.style ?? targetStyle}
             selected={inspectorSelection} elements={scene.elements}
-            cornerRadius={cornerRadius} arrange={arrange()} actions={[
+            cornerRadius={cornerRadius} arrange={arrange()}
+            spacing={inspectorSelection.some(element => element.kind === 'frame') ? null : selectionSpacing(scene, selectedIds)}
+            onSpacing={applySpacing} actions={[
               ...objects(),
               { name: 'Delete', run: () => deleteSelection(), disabled: !inspectorSelection.length },
               { name: 'Edit line points', run: () => editPoints(inspectorSelection[0].id),
@@ -951,6 +982,7 @@ export default function App() {
           </aside>}
           {textDraft && textPreview && <textarea
             className="text-editor canvas-text-editor" aria-label="Edit canvas text" autoFocus spellCheck={false} value={textDraft.value}
+            wrap={textDraft.containerId ? 'soft' : 'off'}
             style={{
               left: viewport.x + textPreview.x * viewport.zoom -
                 (textDraft.containerId ? (textEditorWidth - textPreview.width * viewport.zoom) / 2 : 0),
@@ -959,7 +991,6 @@ export default function App() {
               width: textEditorWidth,
               height: textEditorHeight,
               color: textPreview.style.stroke === 'transparent' ? 'var(--ink)' : textPreview.style.stroke,
-              backgroundColor: scene.background,
               fontFamily: fontStack(textPreview.style.fontFamily),
               fontSize: Math.max(10, textPreview.style.fontSize * viewport.zoom),
               lineHeight: textPreview.lineHeight ?? 1.25,

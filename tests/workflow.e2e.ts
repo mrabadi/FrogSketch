@@ -247,8 +247,8 @@ test('all fill and stroke choices render, including rough strokes on rounded rec
   assert.equal(await fill.getAttribute('rx'), '12');
   const outlines = artwork.locator('g[stroke] > path');
   await option('Sloppiness', 'Artist').click();
-  assert.equal(await outlines.count(), 2, 'Rounded objects retain both rough pencil strokes');
   const first = await outlines.first().getAttribute('d');
+  assert.ok((first?.match(/M/g) ?? []).length >= 2, 'Rounded objects retain both rough pencil strokes');
   await option('Sloppiness', 'Cartoonist').click();
   assert.notEqual(await outlines.first().getAttribute('d'), first);
   await option('Sloppiness', 'Architect').click();

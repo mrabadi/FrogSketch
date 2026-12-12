@@ -27,7 +27,7 @@ test('Convert applies the target style while keeping layout, fill state, and hea
   assert.deepEqual(sketch.elements[0].points, arrow.points);
   assert.equal(sketch.elements[1].style.fontFamily, 'Excalifont');
   assert.equal(sketch.elements[1].style.fill, 'transparent');
-  assert.equal(sketch.elements[2].style.fill, '#ffc9c9');
+  assert.equal(sketch.elements[2].style.fill, '#fff5f5');
   assert.equal(sketch.elements[2].style.fillStyle, 'hachure');
   assert.equal(scene.elements[1].style.fontFamily, 'Verdana');
 
@@ -113,4 +113,16 @@ test('a filled closed outline can be selected from the interior', () => {
   polygon.style.fill = '#e6f0ec';
   assert.equal(editor.hitTest(scene, { x: 190, y: 80 })?.id, polygon.id);
   assert.equal(editor.hitTest(scene, { x: 119, y: 138 }), undefined);
+});
+
+test('Convert swaps native background swatches while preserving independent custom and transparent fills', () => {
+  const scene = editor.emptyScene('professional');
+  for (const [index, fill] of ['#e6f0ec', '#edcfd3', '#fedc81', 'transparent'].entries()) {
+    const element = editor.makeElement('rectangle', scene.mode, { x: index * 120, y: 20, width: 100, height: 80 });
+    scene.elements.push({ ...element, style: { ...element.style, fill } });
+  }
+  const sketch = editor.convertScene(scene, 'sketch');
+  assert.deepEqual(sketch.elements.map(item => item.style.fill), ['#b2f2bb', '#fff5f5', '#fedc81', 'transparent']);
+  const professional = editor.convertScene(sketch, 'professional');
+  assert.deepEqual(professional.elements.map(item => item.style.fill), scene.elements.map(item => item.style.fill));
 });

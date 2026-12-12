@@ -8,6 +8,7 @@ export type TextDraft = {
   value: string;
   id?: string;
   containerId?: string;
+  textFollowsStroke?: boolean;
   style: Style;
 };
 
@@ -30,13 +31,16 @@ export function startTextDraft(scene: Scene, at: Point, style: Style, target?: S
     ? scene.elements.find(element => element.id === label.containerId)
     : target && acceptsLabel(target) ? target : undefined;
   if (label?.locked || container?.locked) return null;
+  const stroke = container?.style.stroke;
+  const labelStroke = stroke && stroke !== 'transparent' && stroke !== 'none' ? stroke : style.stroke;
   return {
     sceneId: scene.id,
     at: label ?? (container ? textAnchor(container) : at),
     value: authoredText(label),
     id: label?.id,
     containerId: container?.id,
-    style: label?.style ?? (container ? { ...style, textAlign: 'center' } : style),
+    textFollowsStroke: label ? label.textFollowsStroke : container ? true : undefined,
+    style: label?.style ?? (container ? { ...style, stroke: labelStroke, textAlign: 'center' } : style),
   };
 }
 
@@ -125,6 +129,7 @@ export function draftTextElement(scene: Scene, draft: TextDraft, original?: Scen
   const label = {
     ...textElement(scene.mode, rendered, draft.at, style, original && { ...original, style }),
     originalText: draft.value === rendered ? undefined : draft.value,
+    textFollowsStroke: draft.textFollowsStroke,
   };
   if (!container) return label;
   return positionLabel(original ? label : { ...label, groupIds: [...container.groupIds] }, container);

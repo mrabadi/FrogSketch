@@ -196,3 +196,22 @@ test('changing a selected arrow to Elbow reroutes it without moving its endpoint
     assert.equal(await path.getAttribute('d'), straight.join('L'));
   });
 });
+
+test('colored outlines choose related backgrounds until a fill is explicitly selected', async () => {
+  await withEditor(async page => {
+    const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+    const props = page.getByRole('complementary', { name: 'Properties', exact: true });
+    const surface = (await canvas.boundingBox())!;
+    await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
+    await props.getByRole('button', { name: 'Stroke #2f6b57', exact: true }).click();
+    await page.mouse.click(surface.x + 310, surface.y + 190);
+    const rectangle = canvas.locator('[data-kind=rectangle]').locator('rect').first();
+    assert.equal(await rectangle.getAttribute('fill'), '#e6f0ec', 'Green outline should pick the Professional green fill');
+
+    await props.getByRole('button', { name: 'Stroke #356078', exact: true }).click();
+    assert.equal(await rectangle.getAttribute('fill'), '#e4edf1');
+    await props.getByRole('button', { name: 'Background transparent', exact: true }).click();
+    await props.getByRole('button', { name: 'Stroke #994a55', exact: true }).click();
+    assert.equal(await rectangle.getAttribute('fill'), 'transparent', 'Explicit transparency remains in effect');
+  });
+});

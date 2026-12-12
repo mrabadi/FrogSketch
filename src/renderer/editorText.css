@@ -1,10 +1,21 @@
 .text-editor.canvas-text-editor {
   min-width: 0;
-  min-height: 0;
+  min-height: 1em;
   max-width: calc(100% - 12px);
   max-height: 70%;
-  color: var(--ink);
-  background: var(--panel);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  box-shadow: none;
+  background: transparent;
+  caret-color: currentColor;
   resize: none;
-  overflow: auto;
+  overflow: hidden;
+}
+
+.text-editor.canvas-text-editor:focus,
+.text-editor.canvas-text-editor:focus-visible {
+  outline: none;
 }

@@ -1,0 +1,207 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { _electron as electron, type ElectronApplication, type Locator, type Page } from 'playwright';
+import { decodeDrawing, encodeDrawing } from '../src/core/formats';
+import { emptyScene, makeElement, modeStyle } from '../src/core/scene';
+
+async function withEditor(run: (page: Page, app: ElectronApplication, profile: string) => Promise<void>) {
+  const profile = await mkdtemp(path.join(tmpdir(), 'frogsketch-connectors-'));
+  const app = await electron.launch({
+    args: [process.env.FROGSKETCH_E2E_APP ?? '.'],
+    env: { ...process.env, FROGSKETCH_USER_DATA: profile },
+  });
+  try {
+    const page = await app.firstWindow();
+    page.setDefaultTimeout(2200);
+    await page.waitForURL(url => url.pathname.endsWith('/renderer/index.html'), { waitUntil: 'domcontentloaded', timeout: 12000 });
+    await run(page, app, profile);
+  } finally {
+    await app.evaluate(({ app: desktop }) => desktop.exit(0)).catch(() => {});
+    await app.close().catch(() => {});
+    await rm(profile, { recursive: true, force: true });
+  }
+}
+
+async function endpoints(path: Locator) {
+  return path.evaluate(element => {
+    const curve = element as SVGPathElement;
+    const matrix = curve.getCTM()!;
+    const start = curve.getPointAtLength(0).matrixTransform(matrix);
+    const end = curve.getPointAtLength(curve.getTotalLength()).matrixTransform(matrix);
+    return { start: { x: start.x, y: start.y }, end: { x: end.x, y: end.y } };
+  });
+}
+
+test('each arrowhead opens the four legacy icons with Professional Triangle selected', async () => {
+  await withEditor(async page => {
+    await page.getByRole('button', { name: 'Arrow', exact: true }).click();
+    const end = page.getByRole('button', { name: 'End arrowhead', exact: true });
+    await end.click();
+    const picker = page.getByRole('dialog', { name: 'End arrowhead', exact: true });
+    const primary = picker.getByRole('group', { name: 'Standard arrowheads', exact: true });
+    const names = (root: Locator) => root.getByRole('button').evaluateAll(items => items.map(item => item.getAttribute('aria-label')));
+    assert.deepEqual(await names(primary), ['None', 'Arrow', 'Triangle', 'Triangle (outline)']);
+    assert.equal(await primary.getByRole('button', { name: 'Triangle', exact: true }).getAttribute('aria-pressed'), 'true');
+    assert.equal(await picker.getByRole('button', { name: 'Bar', exact: true }).count(), 0);
+    await picker.getByRole('button', { name: 'More options', exact: true }).click();
+    const advanced = picker.getByRole('group', { name: 'Additional arrowheads', exact: true });
+    assert.deepEqual(await names(advanced), [
+      'Circle', 'Circle (outline)', 'Diamond', 'Diamond (outline)', 'Bar', "Crow's foot (one)", "Crow's foot (many)", "Crow's foot (one or many)",
+    ]);
+    await picker.getByRole('button', { name: 'Bar', exact: true }).click();
+    await page.keyboard.press('Escape');
+    await picker.waitFor({ state: 'hidden' });
+    assert.equal(await end.getAttribute('data-arrowhead'), 'bar');
+    assert.ok(await end.evaluate(trigger => trigger === document.activeElement));
+    await page.getByRole('button', { name: 'Start arrowhead', exact: true }).click();
+    const start = page.getByRole('dialog', { name: 'Start arrowhead', exact: true });
+    assert.equal(await start.getByRole('button', { name: 'None', exact: true }).getAttribute('aria-pressed'), 'true');
+  });
+});
+
+test('drawing near a shape shows a magnetic anchor and keeps both arrow endpoints attached after movement and Undo', async () => {
+  await withEditor(async page => {
+    const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+    const { x, y } = (await canvas.boundingBox())!;
+    const tool = (name: string) => page.getByRole('button', { name, exact: true });
+    async function draw(name: string, a: [number, number], b: [number, number]) {
+      await tool(name).click();
+      await page.mouse.move(x + a[0], y + a[1]);
+      await page.mouse.down();
+      await page.mouse.move(x + b[0], y + b[1], { steps: 4 });
+      await page.mouse.up();
+    }
+    await draw('Rectangle', [300, 150], [460, 250]);
+    await draw('Rectangle', [650, 230], [810, 330]);
+    const rectangles = canvas.locator('[data-kind=rectangle]');
+    const first = (await rectangles.first().getAttribute('data-element-id'))!;
+    const second = (await rectangles.last().getAttribute('data-element-id'))!;
+    await tool('Arrow').click();
+    await page.mouse.move(x + 500, y + 200);
+    assert.equal(await canvas.locator('[data-binding-target]').count(), 0, 'A distant shape should not highlight');
+    await page.mouse.move(x + 480, y + 200);
+    await canvas.locator('[data-binding-target="' + first + '"]').waitFor();
+    await page.mouse.down();
+    await page.mouse.move(x + 633, y + 280, { steps: 6 });
+    const targetHint = canvas.locator('[data-binding-target="' + second + '"]');
+    await targetHint.waitFor();
+    await targetHint.locator('[data-binding-port]').waitFor();
+    const arrow = canvas.locator('[data-kind=arrow] path').first();
+    const preview = await endpoints(arrow);
+    assert.ok(Math.abs(preview.end.x - 645) < 2);
+    await page.mouse.up();
+    await targetHint.waitFor({ state: 'hidden' });
+    const attached = await endpoints(arrow);
+    assert.ok(Math.abs(attached.start.x - 465) < 2);
+    assert.ok(Math.abs(attached.end.x - 645) < 2);
+    await page.mouse.move(x + 720, y + 280);
+    await page.mouse.down();
+    await page.mouse.move(x + 755, y + 330, { steps: 4 });
+    await page.mouse.up();
+    const moved = await endpoints(arrow);
+    assert.ok(Math.abs(moved.start.x - attached.start.x) < 2 && Math.abs(moved.start.y - attached.start.y) < 2);
+    assert.ok(Math.abs(moved.end.x - attached.end.x - 35) < 2 && Math.abs(moved.end.y - attached.end.y - 50) < 2);
+    await page.keyboard.press('Control+z');
+    assert.deepEqual(await endpoints(arrow), attached);
+
+    await page.mouse.click(x + 725, y + 280);
+    await page.getByText('Position and size', { exact: true }).click();
+    const rotation = page.getByLabel('Rotation (°)', { exact: true });
+    await rotation.fill('30');
+    await rotation.press('Enter');
+    const rotated = await endpoints(arrow);
+    assert.ok(Math.abs(rotated.end.x - (730 - 85 * Math.cos(Math.PI / 6))) < 1.5);
+    assert.ok(Math.abs(rotated.end.y - 237.5) < 1.5, 'Rotating a connected shape rotates the port as well');
+    await page.keyboard.press('Control+z');
+    assert.deepEqual(await endpoints(arrow), attached);
+  });
+});
+
+test('dragging a connector endpoint rebinds to the actual rotated outline, then detaches when dragged away', async () => {
+  await withEditor(async page => {
+    const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+    const { x, y } = (await canvas.boundingBox())!;
+    await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
+    await page.mouse.move(x + 650, y + 265);
+    await page.mouse.down();
+    await page.mouse.move(x + 790, y + 365, { steps: 5 });
+    await page.mouse.up();
+    await page.getByText('Position and size', { exact: true }).click();
+    const rotation = page.getByLabel('Rotation (°)', { exact: true });
+    await rotation.fill('30');
+    await rotation.press('Enter');
+    const box = canvas.locator('[data-kind=rectangle]');
+    const target = (await box.getAttribute('data-element-id'))!;
+    await page.getByRole('button', { name: 'Arrow', exact: true }).click();
+    await page.mouse.move(x + 370, y + 165);
+    await page.mouse.down();
+    await page.mouse.move(x + 565, y + 165, { steps: 5 });
+    await page.mouse.up();
+    await page.keyboard.down('Control');
+    await page.mouse.dblclick(x + 460, y + 165);
+    await page.keyboard.up('Control');
+    const endpoint = canvas.locator('[data-point-index]').last();
+    const handle = (await endpoint.boundingBox())!;
+    await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+    await page.mouse.down();
+
+    const cosine = Math.cos(Math.PI / 6);
+    await page.mouse.move(x + 720 - 91 * cosine, y + 315 - 91 / 2, { steps: 6 });
+    await canvas.locator('[data-binding-target="' + target + '"]').waitFor();
+    await page.mouse.up();
+    const arrow = canvas.locator('[data-kind=arrow] path').first();
+    const attached = await endpoints(arrow);
+    assert.ok(Math.abs(attached.end.x - (720 - 75 * cosine)) < 1.5);
+    assert.ok(Math.abs(attached.end.y - (315 - 75 / 2)) < 1.5);
+    const nextHandle = (await endpoint.boundingBox())!;
+    await page.mouse.move(nextHandle.x + nextHandle.width / 2, nextHandle.y + nextHandle.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(x + 595, y + 450, { steps: 7 });
+    await page.mouse.up();
+    const detached = await endpoints(arrow);
+    assert.ok(Math.abs(detached.end.x - 595) < 2 && Math.abs(detached.end.y - 450) < 2);
+    await page.mouse.move(x + 721, y + 315);
+    await page.mouse.down();
+    await page.mouse.move(x + 751, y + 345, { steps: 6 });
+    await page.mouse.up();
+    assert.deepEqual(await endpoints(arrow), detached, 'Moving the old target cannot pull a detached endpoint');
+  });
+});
+
+test('an imported Dot stays serialized without becoming a picker choice', async () => {
+  await withEditor(async (page, app, profile) => {
+    const filename = path.join(profile, 'Older drawing.rbbt');
+    const scene = emptyScene();
+    scene.elements.push(makeElement('arrow', scene.mode, { x: 365, y: 175, width: 200, height: 0 }, {
+      points: [{ x: 0, y: 0 }, { x: 200, y: 0 }],
+      style: { ...modeStyle(scene.mode), endHead: 'dot' },
+    }));
+    await writeFile(filename, encodeDrawing(scene, 'rbbt'), 'utf8');
+    await app.evaluate(({ dialog }, filePath) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] });
+    }, filename);
+
+    await page.getByRole('button', { name: 'File', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Open…', exact: true }).click();
+    const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+    await canvas.locator('[data-kind=arrow] path').first().waitFor({ state: 'attached' });
+    const { x, y } = (await canvas.boundingBox())!;
+    await page.mouse.click(x + 455, y + 175);
+    const end = page.getByRole('button', { name: 'End arrowhead', exact: true });
+    assert.equal(await end.getAttribute('data-arrowhead'), 'dot');
+    await end.click();
+    const picker = page.getByRole('dialog', { name: 'End arrowhead', exact: true });
+    await picker.getByRole('button', { name: 'More options', exact: true }).click();
+    assert.equal(await picker.getByRole('button', { name: 'Dot', exact: true }).count(), 0);
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Stroke #994a55', exact: true }).click();
+    await page.keyboard.press('Control+s');
+    await page.getByText('Saved Older drawing.rbbt', { exact: true }).waitFor();
+    const reopened = await decodeDrawing(await readFile(filename), filename);
+    assert.equal(reopened.elements[0].style.stroke, '#994a55');
+    assert.equal(reopened.elements[0].style.endHead, 'dot');
+  });
+});

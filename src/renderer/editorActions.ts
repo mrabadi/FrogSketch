@@ -1,4 +1,4 @@
-import { boundsOf, duplicateElements, makeElement, moveElements, rotated, selectedElements } from '../core/scene';
+import { boundsOf, duplicateElements, makeElement, moveElements, reflowArrowBindings, rotated, selectedElements } from '../core/scene';
 import type { Bounds, Mode, Point, Scene, SceneElement, Style } from '../core/scene';
 
 export function withSelection(scene: Scene, selection: ReadonlySet<string>, update: (element: SceneElement) => SceneElement) {
@@ -87,6 +87,23 @@ export function arrangeableObjectCount(scene: Scene, selection: ReadonlySet<stri
   return arrangementUnits(scene, selection).length;
 }
 
+export function arrangementBounds(scene: Scene, selection: ReadonlySet<string>) {
+  return arrangementUnits(scene, selection).map(unit => unit.bounds);
+}
+
+export function selectionSpacing(scene: Scene, selection: ReadonlySet<string>) {
+  const bounds = arrangementBounds(scene, selection);
+  if (bounds.length < 2) return null;
+  function measure(axis: 'x' | 'y') {
+    const size = axis === 'x' ? 'width' : 'height';
+    const sorted = [...bounds].sort((left, right) => left[axis] - right[axis]);
+    const gaps = sorted.slice(1).map((box, index) => box[axis] - (sorted[index][axis] + sorted[index][size]));
+    const first = gaps[0];
+    return gaps.every(gap => gap >= 0 && Math.abs(gap - first) < 1e-6) ? first : undefined;
+  }
+  return { x: measure('x'), y: measure('y') };
+}
+
 export function alignElements(scene: Scene, selection: ReadonlySet<string>, align: Alignment) {
   const units = arrangementUnits(scene, selection);
   if (units.length < 2) return scene;
@@ -108,19 +125,22 @@ export function alignElements(scene: Scene, selection: ReadonlySet<string>, alig
   return result;
 }
 
-export function distributeElements(scene: Scene, selection: ReadonlySet<string>, axis: 'x' | 'y') {
+export function distributeElements(scene: Scene, selection: ReadonlySet<string>, axis: 'x' | 'y', spacing?: number) {
   const sorted = arrangementUnits(scene, selection).sort((left, right) => left.bounds[axis] - right.bounds[axis]);
-  if (sorted.length < 3) return scene;
+  if (sorted.length < (spacing === undefined ? 3 : 2)) return scene;
+  if (spacing !== undefined && (!Number.isFinite(spacing) || spacing < 0)) return scene;
   const size = axis === 'x' ? 'width' : 'height';
   const first = sorted[0].bounds;
   const last = sorted.at(-1)!.bounds;
-  const space = last[axis] + last[size] - first[axis] - sorted.reduce((total, unit) => total + unit.bounds[size], 0);
+  const occupied = sorted.reduce((total, unit) => total + unit.bounds[size], 0);
+  const gap = spacing ?? (last[axis] + last[size] - first[axis] - occupied) / (sorted.length - 1);
   let next = first[axis];
   let result = scene;
   for (const unit of sorted) {
     const shift = next - unit.bounds[axis];
+    if (!Number.isFinite(shift)) return scene;
     result = moveElements(result, unit.ids, { x: axis === 'x' ? shift : 0, y: axis === 'y' ? shift : 0 });
-    next += unit.bounds[size] + space / (sorted.length - 1);
+    next += unit.bounds[size] + gap;
   }
   return result;
 }
@@ -139,9 +159,10 @@ export function flipElements(scene: Scene, selection: ReadonlySet<string>, axis:
 }
 
 export function resizeElements(scene: Scene, selection: ReadonlySet<string>, original: Bounds, resized: Bounds) {
+  if (original.x === resized.x && original.y === resized.y && original.width === resized.width && original.height === resized.height) return scene;
   const xScale = resized.width / Math.max(1, original.width);
   const yScale = resized.height / Math.max(1, original.height);
-  return withSelection(scene, selection, element => ({
+  const resizedScene = withSelection(scene, selection, element => ({
     ...element,
     x: resized.x + (element.x - original.x) * xScale,
     y: resized.y + (element.y - original.y) * yScale,
@@ -149,13 +170,16 @@ export function resizeElements(scene: Scene, selection: ReadonlySet<string>, ori
     height: element.height * yScale,
     points: element.points?.map(point => ({ x: point.x * xScale, y: point.y * yScale })),
   }));
+  return reflowArrowBindings(scene, resizedScene);
 }
 
 export function rotateElements(scene: Scene, selection: ReadonlySet<string>, pivot: Point, rotation: number) {
-  return withSelection(scene, selection, element => {
+  if (!rotation) return scene;
+  const rotatedScene = withSelection(scene, selection, element => {
     const center = rotated({ x: element.x + element.width / 2, y: element.y + element.height / 2 }, pivot, rotation);
     return { ...element, x: center.x - element.width / 2, y: center.y - element.height / 2, angle: element.angle + rotation };
   });
+  return reflowArrowBindings(scene, rotatedScene);
 }
 
 export function textMeasure(style: Style) {

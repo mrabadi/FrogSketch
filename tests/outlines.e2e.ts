@@ -34,14 +34,19 @@ test('Sketch diamonds and rectangles retain four vertices, and ellipse outlines 
     }
 
     function checkCorners(paths: string[], expected: string[], kind: string) {
-      assert.equal(paths.length, 2, `Sketch ${kind} uses two pencil strokes`);
-      for (const outline of paths) {
-        assert.doesNotMatch(outline, /[CQ]/, `Every Sketch ${kind} corner should have the same sharp treatment`);
-        const vertices = [...outline.matchAll(/[ML]([^LZ]+)/g)].map((match) => match[1]);
-        for (const anchor of expected) {
-          assert.ok(vertices.includes(anchor), `Sketch ${kind} should retain vertex ${anchor}`);
-        }
-        assert.match(outline, /Z$/, `Sketch ${kind} should close its outline`);
+      const strokes = paths.join('').match(/M[^M]+/g) ?? [];
+      assert.equal(strokes.length, 8, `Sketch ${kind} traces each edge twice`);
+      const starts: string[] = [];
+      const ends: string[] = [];
+      for (const stroke of strokes) {
+        const coordinates = stroke.match(/-?\d+(?:\.\d+)?/g) ?? [];
+        assert.match(stroke, /C/, 'Each edge should bow smoothly between sharp vertices');
+        starts.push(coordinates.slice(0, 2).join(','));
+        ends.push(coordinates.slice(-2).join(','));
+      }
+      for (const anchor of expected) {
+        assert.equal(starts.filter(point => point === anchor).length, 2, `Sketch ${kind} should start both traces at ${anchor}`);
+        assert.equal(ends.filter(point => point === anchor).length, 2, `Sketch ${kind} should end both traces at ${anchor}`);
       }
     }
 
@@ -57,13 +62,11 @@ test('Sketch diamonds and rectangles retain four vertices, and ellipse outlines 
 
     await draw('Ellipse', 265, 315, 160, 90);
     const ellipseOutline = await paths('ellipse');
-    assert.equal(ellipseOutline.length, 2);
-    for (const outline of ellipseOutline) {
+    const ellipseStrokes = ellipseOutline.join('').match(/M[^M]+/g) ?? [];
+    assert.equal(ellipseStrokes.length, 2);
+    for (const outline of ellipseStrokes) {
       assert.doesNotMatch(outline, /L/, 'An ellipse should close on its curve without a straight seam');
-      const start = /^M([^Q]+)/.exec(outline)?.[1];
-      const end = / ([^ ]+)Z$/.exec(outline)?.[1];
-      assert.ok(start && start === end, 'The last curve returns to its starting point');
-      assert.ok((outline.match(/Q/g) ?? []).length >= 20, 'The ellipse should stay rounded all the way around');
+      assert.ok((outline.match(/C/g) ?? []).length >= 8, 'The ellipse should stay rounded all the way around');
     }
 
     const diamond = canvas.locator('[data-kind=diamond]');

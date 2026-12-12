@@ -1,19 +1,12 @@
 import { useEffect, useState } from 'react';
 import { pickerPalette, type ColorControlKind } from '../core/palette';
-import { isClosedLine, type Head, type Kind, type Mode, type SceneElement, type Style } from '../core/scene';
+import { isClosedLine, type Kind, type Mode, type SceneElement, type Style } from '../core/scene';
+import { ArrowHeadField } from './ArrowHeadField';
 import { ColorControl } from './ColorControl';
 import type { Command } from './EditorMenus';
 import type { Tool } from './tools';
 
 const fontFamilies = ['Helvetica', 'Excalifont', 'Verdana', 'Ubuntu', 'Nunito', 'Comic Shanns', 'Cascadia Code', 'Liberation Sans', 'Virgil', 'Arial', 'Georgia', 'monospace'];
-const arrowHeads: Head[] = ['none', 'arrow', 'triangle', 'triangle_outline', 'bar', 'dot', 'diamond', 'diamond_outline', 'circle', 'circle_outline', 'crowfoot_one', 'crowfoot_many', 'crowfoot_one_or_many'];
-const headGlyphs: Record<Head, string> = {
-  none: '', arrow: 'm14 6 5 4-5 4', triangle: 'm19 10-6 4V6z', triangle_outline: 'm19 10-6 4V6z',
-  bar: 'M18 6v8', dot: 'M19 10a2 2 0 1 1-4 0 2 2 0 1 1 4 0', circle: 'M19 10a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
-  circle_outline: 'M19 10a3 3 0 1 1-6 0 3 3 0 1 1 6 0', diamond: 'm19 10-4 4-4-4 4-4z',
-  diamond_outline: 'm19 10-4 4-4-4 4-4z', crowfoot_one: 'M17 6v8', crowfoot_many: 'm15 10 4-4m-4 4 4 4',
-  crowfoot_one_or_many: 'M12 6v8m3-4 4-4m-4 4 4 4',
-};
 const closedShapes = new Set<Kind>(['rectangle', 'diamond', 'ellipse']);
 const strokeKinds = new Set<Kind>([...closedShapes, 'line', 'arrow', 'freedraw', 'text']);
 const textStyles = new Set<keyof Style>(['fontFamily', 'fontSize', 'textAlign']);
@@ -50,6 +43,8 @@ type Props = {
   selected: readonly SceneElement[];
   elements: readonly SceneElement[];
   arrange: Command[];
+  spacing: { x?: number; y?: number } | null;
+  onSpacing: (axis: 'x' | 'y', gap: number) => void;
   actions: Command[];
   background: string;
   canvasOnly?: boolean;
@@ -84,6 +79,7 @@ function DecimalField({ name, value, change, min, max }: { name: string; value?:
   const [text, setText] = useState(format(value));
   useEffect(() => setText(format(value)), [value]);
   function submit() {
+    if (text === format(value)) return;
     const number = Number(text);
     if (text && Number.isFinite(number)) change(Math.max(min ?? -Infinity, Math.min(max ?? Infinity, number)));
     else setText(format(value));
@@ -169,32 +165,14 @@ function CommandButtons({ commands, labels, hideDisabled = false }: { commands: 
     {labels.map(([name, glyph]) => {
       const command = commands.find(command => command.name === name);
       if (!command || hideDisabled && command.disabled) return null;
-      return <button type="button" key={name} title={name} aria-label={name} className="style-button"
+      return <button type="button" key={name} title={command.keys ? name + " · " + command.keys : name} aria-label={name} className="style-button"
         disabled={command.disabled} onClick={command.run}><Glyph name={glyph} /></button>;
     })}
   </div>;
 }
 
-function ArrowHeadField({ property, value, pick }: { property: 'startHead' | 'endHead'; value?: Head; pick: (value: Head) => void }) {
-  const start = property === 'startHead';
-  const label = start ? 'Start arrowhead' : 'End arrowhead';
-  return <label className="arrowhead-field" title={label + ' · ' + (value ? readable(value) : 'Mixed')}>
-    <svg width="21" height="21" viewBox="0 0 22 20" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      {value ? <g transform={start ? 'translate(22 0) scale(-1 1)' : undefined}>
-        <path d={value === 'none' ? 'M3 10h16' : 'M3 10h11'} />
-        <path d={headGlyphs[value]} fill={['triangle', 'diamond', 'dot', 'circle'].includes(value) ? 'currentColor' : 'none'} />
-      </g> : <path d="M8 10h6" />}
-    </svg>
-    <span aria-hidden="true">⌄</span>
-    <select aria-label={label} value={value ?? ''} onChange={event => pick(event.target.value as Head)}>
-      {value === undefined && <option value="" disabled>Mixed</option>}
-      {arrowHeads.map(head => <option key={head} value={head}>{readable(head)}</option>)}
-    </select>
-  </label>;
-}
-
 export function Inspector({
-  mode, activeTool, selected, style, cornerRadius, elements, arrange, actions, background, canvasOnly, editingText,
+  mode, activeTool, selected, style, cornerRadius, elements, arrange, spacing, onSpacing, actions, background, canvasOnly, editingText,
   onStyle, onElement, onEdges, onVerticalAlign, onBackground, dismiss,
 }: Props) {
   const primary = selected.filter(element => !element.containerId || !selected.some(parent => parent.id === element.containerId));
@@ -258,6 +236,10 @@ export function Inspector({
         <legend>Align</legend>
         <CommandButtons commands={arrange} labels={horizontalCommands} hideDisabled />
         <CommandButtons commands={arrange} labels={verticalCommands} hideDisabled />
+        {spacing && <div className="properties-row">
+          <DecimalField name="Horizontal gap (px)" value={spacing.x} min={0} change={gap => onSpacing('x', gap)} />
+          <DecimalField name="Vertical gap (px)" value={spacing.y} min={0} change={gap => onSpacing('y', gap)} />
+        </div>}
       </fieldset>}
       {!editingText && selected.length > 0 && <fieldset className="style-control">
         <legend>Actions</legend>

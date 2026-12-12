@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { emptyScene, makeElement } from '../src/core/scene';
-import { alignElements, distributeElements } from '../src/renderer/editorActions';
+import { alignElements, distributeElements, selectionSpacing } from '../src/renderer/editorActions';
 
 test('Align and distribute move groups and bound labels as units', () => {
   const scene = emptyScene();
@@ -25,4 +25,38 @@ test('Align and distribute move groups and bound labels as units', () => {
   assert.equal(firstGap, secondGap);
   assert.equal(distributed.elements[2].x - distributed.elements[1].x, 20);
   assert.deepEqual(distributed.elements[4], companion);
+});
+
+test('an explicit gap keeps a group anchored and moves a labeled object on either axis', () => {
+  const scene = emptyScene();
+  const first = makeElement('rectangle', scene.mode, { x: 20, y: 24, width: 30, height: 24 }, { groupIds: ['group'] });
+  const second = makeElement('ellipse', scene.mode, { x: 56, y: 10, width: 20, height: 44 }, { groupIds: ['group'] });
+  const target = makeElement('rectangle', scene.mode, { x: 200, y: 200, width: 48, height: 36 });
+  const label = makeElement('text', scene.mode, { x: 207, y: 209, width: 20, height: 11 }, { containerId: target.id });
+  scene.elements = [first, second, target, label];
+  const selected = new Set([first.id, target.id]);
+
+  const across = distributeElements(scene, selected, 'x', 16.5);
+  assert.equal(across.elements[2].x, 92.5);
+  assert.equal(across.elements[2].y, 200);
+  assert.equal(across.elements[3].x - across.elements[2].x, 7);
+  const down = distributeElements(across, selected, 'y', 7);
+  assert.equal(down.elements[2].y, 61);
+  assert.equal(down.elements[2].x, 92.5);
+  assert.equal(down.elements[3].y - down.elements[2].y, 9);
+  assert.deepEqual(down.elements.slice(0, 2), [first, second]);
+});
+
+test('spacing reports a common nonnegative gap per axis and keeps unequal gaps mixed', () => {
+  const scene = emptyScene();
+  scene.elements = [
+    makeElement('rectangle', scene.mode, { x: 20, y: 15, width: 30, height: 20 }),
+    makeElement('ellipse', scene.mode, { x: 65, y: 100, width: 45, height: 30 }),
+    makeElement('diamond', scene.mode, { x: 125, y: 170, width: 35, height: 24 }),
+  ];
+  const selected = new Set(scene.elements.map(item => item.id));
+  assert.deepEqual(selectionSpacing(scene, selected), { x: 15, y: undefined });
+  assert.deepEqual(selectionSpacing(distributeElements(scene, selected, 'y', 0), selected), { x: 15, y: 0 });
+  assert.equal(selectionSpacing(scene, new Set([scene.elements[0].id])), null);
+  assert.equal(distributeElements(scene, selected, 'x', -1), scene);
 });

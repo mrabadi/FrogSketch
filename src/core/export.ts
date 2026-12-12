@@ -33,7 +33,7 @@ function paintedBounds(element: SceneElement): Bounds {
   const bounds = boundsOf([element])!;
   const outline = element.kind === 'image' || element.kind === 'text' ? 0 :
     element.style.stroke === 'transparent' ? 0 : element.style.strokeWidth / 2;
-  const outset = outline + element.style.roughness * (outline ? 1.4 : 0);
+  const outset = outline + element.style.roughness * (outline ? 3.5 : 0);
   const top = element.kind === 'frame' && element.name ? outset + 18 : outset;
   let left = bounds.x - outset;
   let above = bounds.y - top;

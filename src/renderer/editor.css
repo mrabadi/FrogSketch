@@ -112,6 +112,9 @@ body { overflow: hidden; }
 .transform-handle[data-handle=ne], .transform-handle[data-handle=sw] { cursor: nesw-resize; }
 .transform-handle[data-handle=rotation] { cursor: grab; }
 .point-handle { cursor: move; }
+.binding-target-halo { fill: none; stroke: color-mix(in srgb, var(--green) 15%, transparent); stroke-width: 10px; stroke-linejoin: round; }
+.binding-target-halo > * { vector-effect: non-scaling-stroke; }
+.binding-anchor { fill: var(--panel); stroke: var(--green); stroke-width: 1.6px; vector-effect: non-scaling-stroke; }
 .point-handle[data-active=true] { fill: #388761; }
 .segment-handle { cursor: copy; fill: var(--active); stroke-dasharray: 2 2; }
 .status-line { display: flex; gap: 10px; align-items: center; position: absolute; left: 103px; bottom: 18px; max-width: calc(100% - 290px); font-size: 12px; z-index: 1; pointer-events: none; }
@@ -175,10 +178,13 @@ body { overflow: hidden; }
 .style-mixed { color: var(--muted); font-size: 10px; }
 .text-style-row { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 6px; margin-bottom: 13px; }
 .inspector .text-style-row select { padding-right: 2px; }
-.inspector .arrowhead-field { position: relative; display: inline-flex; align-items: center; justify-content: space-between; width: 51px; height: 30px; padding: 0 7px; border: 1px solid var(--line); border-radius: 7px; color: var(--ink); background: var(--chrome); }
-.inspector .arrowhead-field:focus-within, .inspector .arrowhead-field:hover { color: var(--green); border-color: var(--focus); background: var(--active); }
-.inspector .arrowhead-field select { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; color: transparent; background: transparent; appearance: none; cursor: pointer; }
-.inspector .arrowhead-field option { color: var(--ink); background: var(--panel); }
+.arrowhead-trigger[aria-expanded=true] { color: var(--green); background: var(--active); border-color: var(--line); }
+.arrowhead-picker { position: fixed; z-index: 20; width: 172px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: var(--panel); box-shadow: var(--shadow); }
+.arrowhead-options { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.arrowhead-option { position: relative; width: 100%; height: 32px; }
+.arrowhead-option kbd { position: absolute; right: 2px; bottom: 0; color: var(--muted); font: 8px ui-monospace, monospace; }
+.arrowhead-more { display: flex; justify-content: space-between; width: 100%; margin-top: 3px; padding: 7px 0 5px; border: 0; color: var(--ink); background: transparent; font-size: 11px; text-align: left; }
+.arrowhead-more:hover { color: var(--green); }
 .inspector .opacity-control { display: block; }
 .inspector .opacity-control input { display: block; width: 100%; height: 21px; margin: 0; border: 0; padding: 0; accent-color: var(--green); background: transparent; cursor: pointer; }
 .opacity-labels { display: flex; justify-content: space-between; color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }

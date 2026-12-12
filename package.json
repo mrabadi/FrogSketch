@@ -1,6 +1,6 @@
 {
   "name": "frogsketch",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "FrogSketch desktop drawing editor",
   "productName": "FrogSketch",
@@ -21,7 +21,8 @@
   "dependencies": {
     "mermaid": "11.17.2",
     "react": "19.2.6",
-    "react-dom": "19.2.6"
+    "react-dom": "19.2.6",
+    "roughjs": "4.6.6"
   },
   "devDependencies": {
     "@types/node": "24.19.2",

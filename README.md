@@ -7,12 +7,12 @@ FrogSketch is a local drawing editor for the OfficeZoo suite. Create diagrams in
 Install the amd64 package from the directory containing the download.
 
 ```sh
-sudo apt install ./frogsketch_0.2.0_amd64.deb
+sudo apt install ./frogsketch_0.3.0_amd64.deb
 ```
 
 Launch **FrogSketch** from the applications menu or open an `.rbbt` file from the file manager.
 
-For a per-user or portable install, extract `frogsketch-0.2.0-linux-x64.tar.gz`. Run `./frogsketch` from the extracted directory. Run `./install-user.sh` there to add a desktop launcher and file association for your account.
+For a per-user or portable install, extract `frogsketch-0.3.0-linux-x64.tar.gz`. Run `./frogsketch` from the extracted directory. Run `./install-user.sh` there to add a desktop launcher and file association for your account.
 
 ## Work with drawings
 
@@ -47,4 +47,4 @@ Find the Linux packages in `release/`. The installed smoke test uses an isolated
 node scripts/desktop-smoke.mjs
 ```
 
-The original frog emblem was generated with built-in ImageGen from OfficeZoo style references. The final edit prompt specified a subtle, near-horizontal mouth with slightly lower corners, preserving the green and red facets, eyes, silhouette, and transparent background.
+The frog emblem was made with built-in ImageGen. The final edit used the preferred frog as its source and called for upright leaf-shaped pupils inside the original irises, green cheek facets, and a slightly higher chin. The mouth extends across the face, and the background is transparent.

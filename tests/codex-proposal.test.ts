@@ -60,6 +60,10 @@ test('moving a box with Codex carries its label and keeps connected arrows attac
   assert.equal(result.elements[0].x, 40);
   assert.equal(result.elements[1].x, 40);
   assert.equal(result.elements[1].y, 57);
-  assert.deepEqual(result.elements[2].points, [{ x: 20, y: 30 }, { x: 100, y: 0 }]);
+  const route = result.elements[2].points!;
+  assert.deepEqual(route[0], { x: 20, y: 30 });
+  assert.deepEqual(route.at(-1), { x: 100, y: 0 });
+  assert.ok(route.every((point, index) => !index || point.x === route[index - 1].x || point.y === route[index - 1].y),
+    'A connected elbow arrow keeps a right-angle route when Codex moves its box');
   assert.deepEqual(result.elements[2].startBinding, { elementId: box.id });
 });

@@ -37,16 +37,26 @@ const additionalPairs = [
 
 const toProfessional = new Map<string, string>();
 const toSketch = new Map<string, string>();
+const fillsToProfessional = new Map<string, string>();
+const fillsToSketch = new Map<string, string>();
+// The first Professional and second Sketch tint are the reference Background swatches.
+const fillTint = [1, 0, 2, 3, 4];
 for (const [proName, sketchName] of pairs) {
   professional[proName].forEach((color, index) => toSketch.set(color, sketch[sketchName][index]));
+  professional[proName].forEach((color, index) => fillsToSketch.set(color, sketch[sketchName][fillTint[index]]));
 }
 for (const [proName, sketchName] of [...pairs, ...additionalPairs]) {
   sketch[sketchName].forEach((color, index) => toProfessional.set(color, professional[proName][index]));
+  sketch[sketchName].forEach((color, index) => fillsToProfessional.set(color, professional[proName][fillTint[index]]));
 }
 toSketch.set('#222624', '#1e1e1e');
 toSketch.set('#fafaf7', '#ffffff');
 toProfessional.set('#1e1e1e', '#222624');
 toProfessional.set('#ffffff', '#fafaf7');
+fillsToSketch.set('#222624', '#1e1e1e');
+fillsToSketch.set('#fafaf7', '#ffffff');
+fillsToProfessional.set('#1e1e1e', '#222624');
+fillsToProfessional.set('#ffffff', '#fafaf7');
 
 export function paletteColors(mode: Mode): string[] {
   const prefix = mode === 'professional' ? ['#222624', '#fafaf7'] : ['#1e1e1e', '#ffffff'];
@@ -89,5 +99,27 @@ export function pickerPalette(mode: Mode, control: ColorControlKind): { families
 }
 
 export function convertColor(color: string, target: Mode): string {
-  return (target === 'professional' ? toProfessional : toSketch).get(color.trim().toLowerCase()) ?? color;
+  return (target === 'professional' ? toProfessional : toSketch).get(normalizeColor(color)) ?? color;
+}
+
+function normalizeColor(color: string) {
+  const value = color.trim().toLowerCase();
+  return /^#[0-9a-f]{3}$/.test(value) ? '#' + Array.from(value.slice(1), digit => digit + digit).join('') : value;
+}
+
+export function convertFillColor(color: string, target: Mode): string {
+  return (target === 'professional' ? fillsToProfessional : fillsToSketch).get(normalizeColor(color)) ?? color;
+}
+
+export function matchingFill(outline: string, mode: Mode): string {
+  const color = normalizeColor(outline);
+  if (['transparent', 'none', '#000000', '#222624', '#1e1e1e', '#ffffff', '#fafaf7'].includes(color)) return 'transparent';
+  const palette = pickerPalette(mode, 'background');
+  const family = palette.families.find(item => item.colors.length > 1 && item.colors.includes(color));
+  if (family) return family.colors[palette.shade];
+  if (!/^#[0-9a-f]{6}$/.test(color)) return 'transparent';
+  const strength = mode === 'professional' ? 0.16 : 0.24;
+  const tint = color.slice(1).match(/../g)!.map(channel =>
+    Math.round(255 - (255 - Number.parseInt(channel, 16)) * strength).toString(16).padStart(2, '0'));
+  return '#' + tint.join('');
 }

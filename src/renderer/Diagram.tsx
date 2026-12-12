@@ -1,5 +1,6 @@
 import { useId } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import rough from 'roughjs';
 import { arrowSize, exportLayout, type ExportOptions } from '../core/export';
 import { legacyPngMetadata, legacySvgMetadata } from '../core/formats';
 import { isClosedLine, type Head, type Point, type Scene, type SceneElement, type SceneFile } from '../core/scene';
@@ -47,64 +48,57 @@ function linePath(points: Point[], rounded = false) {
   return `${path.join('')}L${coordinate(last)}`;
 }
 
-function shapeOutline(element: SceneElement): Point[] {
-  const { width, height } = element;
-  if (element.kind === 'ellipse') {
-    return Array.from({ length: 28 }, (_, index) => {
-      const angle = index * 2 * Math.PI / 28;
-      return { x: width / 2 * (1 + Math.cos(angle)), y: height / 2 * (1 + Math.sin(angle)) };
-    });
-  }
-  const vertices = element.kind === 'diamond'
-    ? [{ x: width / 2, y: 0 }, { x: width, y: height / 2 }, { x: width / 2, y: height }, { x: 0, y: height / 2 }]
-    : [{ x: 0, y: 0 }, { x: width, y: 0 }, { x: width, y: height }, { x: 0, y: height }];
-  return vertices.flatMap((point, index) => {
-    const next = vertices[(index + 1) % vertices.length];
-    return [point, { x: (point.x + next.x) / 2, y: (point.y + next.y) / 2 }];
-  });
-}
+const pencil = rough.generator();
 
-function closedCurve(points: Point[]) {
-  const midpoint = (first: Point, second: Point) =>
-    coordinate({ x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 });
-  const start = midpoint(points.at(-1)!, points[0]);
-  const arcs = points.map((point, index) => `Q${coordinate(point)} ${midpoint(point, points[(index + 1) % points.length])}`);
-  return `M${start}${arcs.join('')}Z`;
-}
-
-function pencilPerturbation(element: SceneElement, variant: number, limit: number) {
-  const seed = Array.from(element.id).reduce((hash, letter) => (hash * 31 + letter.charCodeAt(0)) >>> 0, variant);
-  const strength = Math.min(limit, Math.min(2, element.style.roughness) * 1.25);
-  return (index: number, phase = 0) => {
-    const value = Math.sin(seed * 0.1 + index * 43.9 + phase * 89.2) * 43758.5453;
-    return (value - Math.floor(value) - 0.5) * strength * 2;
-  };
-}
-
-function pencilOutline(element: SceneElement, points: Point[], variant: number, isClosed: boolean) {
-  const perturb = pencilPerturbation(element, variant, isClosed ? Math.min(element.width, element.height) / 20 : Infinity);
-  const polygon = isClosed && element.kind !== 'ellipse';
-  const outline = points.map((point, index) => {
-    // Polygon vertices and the ends of connectors are part of the scene geometry.
-    if (polygon && index % 2 === 0) return point;
-    if (!isClosed && (index === 0 || index === points.length - 1)) return point;
-    return { x: point.x + perturb(index, 0), y: point.y + perturb(index, 1) };
-  });
-  if (isClosed && element.kind === 'ellipse') return closedCurve(outline);
-  return linePath(outline, !isClosed && element.style.arrowStyle === 'round') + (isClosed ? 'Z' : '');
-}
-
-function roundedPencilOutline(element: SceneElement, variant: number) {
-  const { width: w, height: h } = element;
-  const radius = Math.min(element.cornerRadius ?? 0, w / 2, h / 2);
-  const wobble = pencilPerturbation(element, variant, Math.min(w, h) / 20);
+function roundedRectangle(w: number, h: number, radius: number) {
   return [
     `M${radius},0`,
-    `Q${w / 2},${wobble(0)} ${w - radius},0 Q${w},0 ${w},${radius}`,
-    `Q${w + wobble(1)},${h / 2} ${w},${h - radius} Q${w},${h} ${w - radius},${h}`,
-    `Q${w / 2},${h + wobble(2)} ${radius},${h} Q0,${h} 0,${h - radius}`,
-    `Q${wobble(3)},${h / 2} 0,${radius} Q0,0 ${radius},0 Z`,
+    `L${w - radius},0 Q${w},0 ${w},${radius}`,
+    `L${w},${h - radius} Q${w},${h} ${w - radius},${h}`,
+    `L${radius},${h} Q0,${h} 0,${h - radius}`,
+    `L0,${radius} Q0,0 ${radius},0 Z`,
   ].join(' ');
+}
+
+function SketchStroke({ element, points }: { element: SceneElement; points?: Point[] }) {
+  const { width, height, kind, style } = element;
+  const { roughness, stroke, strokeWidth, strokeStyle } = style;
+  const compact = Math.min(width, height);
+  const longest = Math.max(width, height);
+  const radius = Math.min(element.cornerRadius ?? 0, compact / 2);
+  const fullRoughness = (compact >= 20 && longest >= 50) || (radius > 0 && compact >= 15) || (!!points && longest >= 50);
+  const savedSeed = element.legacy?.seed;
+  const idSeed = Array.from(element.id).reduce((hash, letter) => (Math.imul(hash, 31) + letter.charCodeAt(0)) & 0x7fffffff, 1);
+  const dash = strokeStyle === 'dashed' ? '8 ' + (8 + strokeWidth) : strokeStyle === 'dotted' ? '1.5 ' + (6 + strokeWidth) : undefined;
+  const options = {
+    seed: typeof savedSeed === 'number' && savedSeed > 0 ? savedSeed : idSeed || 1,
+    roughness: fullRoughness ? roughness : Math.min(2.5, roughness / (longest < 10 ? 3 : 2)),
+    stroke,
+    strokeWidth: strokeWidth + (dash ? 0.5 : 0),
+    disableMultiStroke: !!dash,
+    fixedDecimalPlaceDigits: 3,
+    // Both passes share the actual corner vertices and connector endpoints.
+    preserveVertices: true,
+  };
+  let drawing;
+  if (points) {
+    const closed = isClosedLine(element);
+    const coordinates = (closed ? points.slice(0, -1) : points).map(({ x, y }): [number, number] => [x, y]);
+    if (closed) drawing = pencil.polygon(coordinates, options);
+    else if (style.arrowStyle === 'round' && points.length > 2) drawing = pencil.path(linePath(points, true), options);
+    else drawing = pencil.linearPath(coordinates, options);
+  } else if (kind === 'ellipse') {
+    drawing = pencil.ellipse(width / 2, height / 2, width, height, { ...options, curveFitting: 1 });
+  } else if (kind === 'diamond') {
+    drawing = pencil.polygon([[width / 2, 0], [width, height / 2], [width / 2, height], [0, height / 2]], options);
+  } else if (radius) {
+    drawing = pencil.path(roundedRectangle(width, height, radius), options);
+  } else {
+    drawing = pencil.rectangle(0, 0, width, height, options);
+  }
+  return <g fill="none" stroke={stroke} strokeLinecap="round" strokeLinejoin="round" strokeDasharray={dash}>
+    {pencil.toPaths(drawing).map((path, index) => <path key={index} d={path.d} strokeWidth={path.strokeWidth} />)}
+  </g>;
 }
 
 function Pattern({ element, id }: { element: SceneElement; id: string }) {
@@ -178,9 +172,6 @@ function LinearArtwork({ element, patternId }: { element: SceneElement; patternI
   const closed = isClosedLine(element);
   const path = linePath(points, !closed && (element.style.arrowStyle === 'round' || pen)) + (closed ? 'Z' : '');
   const patterned = closed && element.style.fill !== 'transparent' && element.style.fillStyle !== 'solid';
-  const pencilPoints = closed ? points.slice(0, -1).flatMap((point, index) => [
-    point, { x: (point.x + points[index + 1].x) / 2, y: (point.y + points[index + 1].y) / 2 },
-  ]) : points;
   const pressurePath = pen && element.pressures?.length ? penOutline(points, element.pressures, strokeWidth) : '';
   const endpoint = points.at(-1)!;
   const firstNeighbor = points.find((point) => point.x !== points[0].x || point.y !== points[0].y) ?? endpoint;
@@ -189,10 +180,10 @@ function LinearArtwork({ element, patternId }: { element: SceneElement; patternI
   return <>
     {patterned && <defs><Pattern element={element} id={patternId} /></defs>}
     {closed && <path d={path} fill={patterned ? `url(#${patternId})` : element.style.fill} />}
-    {pressurePath ? <path d={pressurePath} fill={stroke} /> : <g fill="none" stroke={stroke} strokeWidth={strokeWidth}
+    {pressurePath ? <path d={pressurePath} fill={stroke} /> : pencil ? <SketchStroke element={element} points={points} /> :
+      <g fill="none" stroke={stroke} strokeWidth={strokeWidth}
       strokeLinecap="round" strokeLinejoin="round" strokeDasharray={strokeDash(element)}>
-      <path d={pencil ? pencilOutline(element, pencilPoints, 0, closed) : path} />
-      {pencil && <path d={pencilOutline(element, pencilPoints, 1, closed)} opacity={0.48} strokeWidth={strokeWidth * 0.66} />}
+      <path d={path} />
     </g>}
     {!pen && !closed && points.length >= 2 && <>
       <ArrowEnd head={startHead} tip={points[0]} neighbor={firstNeighbor} element={element} />
@@ -240,23 +231,17 @@ function Primitive({ element, fill, outline }: { element: SceneElement; fill: st
 }
 
 function shapeArtwork(element: SceneElement, patternId: string) {
-  const { fill, fillStyle, roughness, stroke, strokeWidth } = element.style;
+  const { fill, fillStyle, roughness, stroke } = element.style;
   const usePattern = fill !== 'transparent' && fill !== 'none' && fillStyle !== 'solid';
   const brush = usePattern ? `url(#${patternId})` : fill;
   if (!roughness) return <>
     {usePattern && <defs><Pattern element={element} id={patternId} /></defs>}
     <Primitive element={element} fill={brush} outline={stroke} />
   </>;
-  const outline = element.kind === 'rectangle' && element.cornerRadius
-    ? (variant: number) => roundedPencilOutline(element, variant)
-    : (variant: number) => pencilOutline(element, shapeOutline(element), variant, true);
   return <>
     {usePattern && <defs><Pattern element={element} id={patternId} /></defs>}
     <Primitive element={element} fill={brush} outline="none" />
-    <g fill="none" stroke={stroke} strokeLinejoin="round" strokeLinecap="round" strokeDasharray={strokeDash(element)}>
-      <path d={outline(0)} strokeWidth={strokeWidth} />
-      <path d={outline(1)} strokeWidth={strokeWidth * 0.7} opacity="0.42" />
-    </g>
+    <SketchStroke element={element} />
   </>;
 }
 
