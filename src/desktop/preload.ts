@@ -25,6 +25,7 @@ const bridge: DesktopBridge = {
   readClipboard: () => ipcRenderer.invoke(prefix + 'clipboard-read'),
   confirmDiscard: () => ipcRenderer.invoke(prefix + 'confirm-discard'),
   showItem: (id) => ipcRenderer.invoke(prefix + 'reveal', id),
+  openLink: (url) => ipcRenderer.invoke(prefix + 'open-link', url),
   quit: () => ipcRenderer.invoke(prefix + 'quit'),
   completeClose: (allow) => ipcRenderer.invoke(prefix + 'complete-close', allow),
   onCloseRequest: (callback) => {

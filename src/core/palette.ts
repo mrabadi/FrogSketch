@@ -53,6 +53,41 @@ export function paletteColors(mode: Mode): string[] {
   return [...new Set([...prefix, ...Object.values(mode === 'professional' ? professional : sketch).flat()])];
 }
 
+export type ColorFamily = { id: string; label: string; colors: readonly string[] };
+export type ColorControlKind = 'stroke' | 'background' | 'canvas';
+
+export function pickerPalette(mode: Mode, control: ColorControlKind): { families: ColorFamily[]; quick: string[]; shade: number } {
+  const pro = mode === 'professional';
+  const white = pro ? '#fafaf7' : '#ffffff';
+  const black = pro ? '#222624' : '#1e1e1e';
+  const colors = pro ? professional : sketch;
+  const shade = control === 'stroke' ? 4 : pro ? 0 : 1;
+  const common: ColorFamily[] = [
+    { id: 'transparent', label: 'Transparent', colors: ['transparent'] },
+    { id: 'white', label: pro ? 'Warm white' : 'White', colors: [white] },
+    { id: 'gray', label: 'Gray', colors: colors.gray },
+    { id: 'black', label: pro ? 'Graphite' : 'Black', colors: [black] },
+    { id: 'bronze', label: pro ? 'Brown' : 'Bronze', colors: pro ? professional.brown : sketch.bronze },
+  ];
+  const order = pro ? ['green', 'blue', 'purple', 'yellow', 'red', 'orange'] as const :
+    ['cyan', 'blue', 'violet', 'grape', 'pink', 'green', 'teal', 'yellow', 'orange', 'red'] as const;
+  const families = [...common, ...order.map(id => ({
+    id,
+    label: id[0].toUpperCase() + id.slice(1),
+    colors: id in colors ? (colors as Record<string, readonly string[]>)[id] : [],
+  }))];
+  if (control === 'canvas') return {
+    families: families.filter(family => family.id !== 'transparent'),
+    quick: pro ? [white, professional.gray[0], professional.blue[0], professional.yellow[0], professional.brown[0]] :
+      [white, '#f8f9fa', '#f5faff', '#fffce8', '#fdf8f6'],
+    shade,
+  };
+  return {
+    families, shade,
+    quick: [control === 'stroke' ? black : 'transparent', colors.red[shade], colors.green[shade], colors.blue[shade], colors.yellow[shade]],
+  };
+}
+
 export function convertColor(color: string, target: Mode): string {
   return (target === 'professional' ? toProfessional : toSketch).get(color.trim().toLowerCase()) ?? color;
 }

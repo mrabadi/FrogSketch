@@ -1,0 +1,215 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { _electron as electron, type ElectronApplication, type Page } from 'playwright';
+import type { Scene } from '../src/core/scene';
+import { emptyScene, makeElement } from '../src/core/scene';
+import { encodeDrawing } from '../src/core/formats';
+import { positionLabel } from '../src/renderer/editorText';
+
+async function withEditor(run: (page: Page, app: ElectronApplication, profile: string) => Promise<void>) {
+  const profile = await mkdtemp(path.join(tmpdir(), 'frogsketch-text-'));
+  try {
+    const app = await electron.launch({
+      args: [`--user-data-dir=${profile}`, process.env.FROGSKETCH_E2E_APP ?? '.'],
+      env: { ...process.env, FROGSKETCH_USER_DATA: profile },
+      timeout: 12_000,
+    });
+    try {
+      const page = await app.firstWindow();
+      page.setDefaultTimeout(2_500);
+      await page.waitForURL(url => url.pathname.endsWith('/renderer/index.html'), { waitUntil: 'domcontentloaded' });
+      await run(page, app, profile);
+    } finally {
+      await app.evaluate(({ app: desktop }) => desktop.exit(0)).catch(() => {});
+      await app.close().catch(() => {});
+    }
+  } finally {
+    await rm(profile, { force: true, recursive: true });
+  }
+}
+
+async function command(page: Page, menu: string, name: string) {
+  await page.getByRole('button', { name: menu, exact: true }).click();
+  await page.getByRole('menuitem', { name, exact: true }).click();
+}
+
+async function draw(page: Page, tool: string, first: [number, number], second: [number, number]) {
+  const canvas = await page.getByRole('application', { name: 'Drawing canvas', exact: true }).boundingBox();
+  assert.ok(canvas);
+  await page.getByRole('button', { name: tool, exact: true }).click();
+  await page.mouse.move(canvas.x + first[0], canvas.y + first[1]);
+  await page.mouse.down();
+  await page.mouse.move(canvas.x + second[0], canvas.y + second[1], { steps: 6 });
+  await page.mouse.up();
+  await page.getByRole('button', { name: 'Select', exact: true }).click();
+}
+
+async function save(page: Page, app: ElectronApplication, profile: string): Promise<Scene> {
+  const target = path.join(profile, 'Labels.rbbt');
+  await app.evaluate(({ dialog }, filePath) => {
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+  }, target);
+  await command(page, 'File', 'Save');
+  await page.getByText('Saved Labels.rbbt', { exact: true }).waitFor();
+  return JSON.parse(await readFile(target, 'utf8')).scene as Scene;
+}
+
+test('double-click attaches a single label, reopens it, and undoes the edit in one step', async () => {
+  await withEditor(async (page, app, profile) => {
+    await draw(page, 'Rectangle', [230, 150], [450, 295]);
+    const box = page.locator('[data-kind="rectangle"]');
+    const before = await box.boundingBox();
+    assert.ok(before);
+    const center = { x: before.x + before.width / 2, y: before.y + before.height / 2 };
+    await page.mouse.dblclick(center.x, center.y);
+    const editor = page.getByLabel('Edit canvas text', { exact: true });
+    await editor.fill('Review');
+    await editor.press('Control+Enter');
+    await page.getByText('Review', { exact: true }).waitFor();
+    await page.mouse.dblclick(center.x, center.y);
+    assert.equal(await editor.inputValue(), 'Review');
+    await editor.fill('Approve');
+    await editor.press('Control+Enter');
+    assert.equal(await page.locator('[data-kind="text"]').count(), 1);
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await page.getByText('Review', { exact: true }).waitFor();
+    assert.deepEqual(await box.boundingBox(), before);
+    const scene = await save(page, app, profile);
+    const [shape, label] = scene.elements;
+    assert.equal(label.kind, 'text');
+    assert.equal(label.text, 'Review');
+    assert.equal(label.containerId, shape.id);
+    assert.ok(Math.abs(label.x + label.width / 2 - shape.x - shape.width / 2) < 1);
+    assert.ok(Math.abs(label.y + label.height / 2 - shape.y - shape.height / 2) < 1);
+  });
+});
+
+test('a label wraps to a rotated shape while preserving authored text and its angle', async () => {
+  await withEditor(async (page, app, profile) => {
+    const scene = emptyScene('professional');
+    const shape = makeElement('rectangle', scene.mode, { x: 260, y: 180, width: 140, height: 160 }, { angle: Math.PI / 6 });
+    scene.elements = [shape];
+    const filename = path.join(profile, 'Labels.rbbt');
+    await writeFile(filename, encodeDrawing(scene, 'rbbt'));
+    await app.evaluate(({ dialog }, file) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
+    }, filename);
+    await command(page, 'File', 'Open…');
+    const box = page.locator('[data-kind="rectangle"]');
+    await box.waitFor();
+    const bounds = await box.boundingBox();
+    assert.ok(bounds);
+    const center = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+    await page.mouse.click(center.x, center.y);
+    await page.keyboard.press('Enter');
+    const editor = page.getByLabel('Edit canvas text', { exact: true });
+    const authored = 'Check the drawing and record the result\nThen submit';
+    await editor.fill(authored);
+    await editor.press('Control+Enter');
+    const saved = await save(page, app, profile);
+    const label = saved.elements.find(element => element.kind === 'text');
+    assert.ok(label);
+    assert.equal(label.angle, shape.angle);
+    assert.ok(label.width <= shape.width - 8, 'Wrapped label fits the container');
+    assert.ok((label.text?.split('\n').length ?? 0) > authored.split('\n').length);
+    assert.equal(Reflect.get(label, 'originalText'), authored);
+    assert.equal(saved.elements[0].width, shape.width);
+    assert.equal(saved.elements[0].height, shape.height);
+    await page.mouse.dblclick(center.x, center.y);
+    assert.equal(await editor.inputValue(), authored);
+    await editor.fill('Unsubmitted change');
+    await editor.press('Escape');
+    assert.equal(await editor.count(), 0);
+    assert.equal(await page.locator('[data-kind="text"]').count(), 1);
+  });
+});
+
+test('bound top and bottom alignment follow the rotated container', () => {
+  const shape = makeElement('rectangle', 'professional', { x: 40, y: 60, width: 120, height: 100 }, { angle: Math.PI / 2 });
+  const label = makeElement('text', 'professional', { x: 0, y: 0, width: 80, height: 20 });
+  const top = positionLabel({ ...label, verticalAlign: 'top' }, shape);
+  const bottom = positionLabel({ ...label, verticalAlign: 'bottom' }, shape);
+  assert.equal(top.angle, Math.PI / 2);
+  assert.ok(top.x > bottom.x + 40, 'Top and bottom labels must move along the rotated vertical axis.');
+  assert.ok(Math.abs(top.y - bottom.y) < 1);
+});
+
+test('arrow label editing keeps point editing, respects locks, and leaves blank-canvas text standalone', async () => {
+  await withEditor(async (page, app, profile) => {
+    await draw(page, 'Arrow', [230, 190], [480, 190]);
+    const arrow = page.locator('[data-kind="arrow"]');
+    const bounds = await arrow.boundingBox();
+    assert.ok(bounds);
+    const point = { x: bounds.x + bounds.width / 4, y: bounds.y + bounds.height / 2 };
+    const editor = page.getByLabel('Edit canvas text', { exact: true });
+    await page.mouse.dblclick(point.x, point.y);
+    await editor.fill('Publish');
+    await editor.press('Control+Enter');
+    await page.getByText('Publish', { exact: true }).waitFor();
+
+    await page.keyboard.down('Control');
+    try {
+      await page.mouse.dblclick(point.x, point.y);
+    } finally {
+      await page.keyboard.up('Control');
+    }
+    await page.locator('[data-point-index="0"]').waitFor();
+    assert.equal(await editor.count(), 0);
+    await page.keyboard.press('Escape');
+
+    await page.mouse.click(point.x, point.y, { button: 'right' });
+    await page.getByRole('menuitem', { name: 'Edit selection', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Lock', exact: true }).click();
+    await page.mouse.dblclick(point.x, point.y);
+    assert.equal(await editor.count(), 0);
+
+    const canvas = await page.getByRole('application', { name: 'Drawing canvas', exact: true }).boundingBox();
+    assert.ok(canvas);
+    await page.mouse.dblclick(canvas.x + 540, canvas.y + 320);
+    await editor.fill('Standalone');
+    await editor.press('Control+Enter');
+    const standalone = page.getByText('Standalone', { exact: true });
+    const standaloneBounds = await standalone.boundingBox();
+    assert.ok(standaloneBounds);
+    await page.mouse.dblclick(standaloneBounds.x + standaloneBounds.width / 2, standaloneBounds.y + standaloneBounds.height / 2);
+    assert.equal(await editor.inputValue(), 'Standalone');
+    await editor.press('Escape');
+
+    const scene = await save(page, app, profile);
+    const parent = scene.elements.find(element => element.kind === 'arrow');
+    assert.ok(parent?.locked);
+    assert.equal(scene.elements.find(element => element.text === 'Publish')?.containerId, parent.id);
+    assert.equal(scene.elements.find(element => element.text === 'Standalone')?.containerId, undefined);
+  });
+});
+
+test('editing text styles keeps the draft open and commits a style-only edit on canvas blur', async () => {
+  await withEditor(async (page, app, profile) => {
+    const canvas = await page.getByRole('application', { name: 'Drawing canvas', exact: true }).boundingBox();
+    assert.ok(canvas);
+    const point = { x: canvas.x + 450, y: canvas.y + 230 };
+    await page.mouse.dblclick(point.x, point.y);
+    const editor = page.getByLabel('Edit canvas text', { exact: true });
+    await editor.fill('Style me');
+    await editor.press('Control+Enter');
+    await page.mouse.dblclick(point.x + 15, point.y + 10);
+    assert.equal(await editor.inputValue(), 'Style me');
+
+    const fontSize = page.getByLabel('Font size', { exact: true });
+    await fontSize.click();
+    assert.equal(await editor.inputValue(), 'Style me', 'Focusing a text style control must not submit the draft.');
+    await fontSize.fill('32');
+    await fontSize.press('Tab');
+    assert.equal(await editor.inputValue(), 'Style me');
+    await fontSize.fill('34');
+    await page.mouse.click(point.x + 300, point.y + 160);
+    await editor.waitFor({ state: 'detached' });
+    const saved = await save(page, app, profile);
+    assert.equal(saved.elements.length, 1);
+    assert.equal(saved.elements[0].text, 'Style me');
+    assert.equal(saved.elements[0].style.fontSize, 34);
+  });
+});

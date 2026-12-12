@@ -102,3 +102,15 @@ test('Every template swatch maps to a valid tint and the paired Professional pal
   assert.equal(convertColor('#12a76c', 'professional'), '#12a76c');
   assert.equal(convertColor('transparent', 'sketch'), 'transparent');
 });
+
+test('a filled closed outline can be selected from the interior', () => {
+  const scene = editor.emptyScene();
+  const polygon = editor.makeElement('line', scene.mode, { x: 100, y: 50, width: 150, height: 100 }, {
+    points: [{ x: 0, y: 0 }, { x: 150, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 0 }],
+  });
+  scene.elements = [polygon];
+  assert.equal(editor.hitTest(scene, { x: 190, y: 80 }), undefined);
+  polygon.style.fill = '#e6f0ec';
+  assert.equal(editor.hitTest(scene, { x: 190, y: 80 })?.id, polygon.id);
+  assert.equal(editor.hitTest(scene, { x: 119, y: 138 }), undefined);
+});

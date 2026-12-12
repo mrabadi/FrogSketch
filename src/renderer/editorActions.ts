@@ -45,39 +45,84 @@ export function orderElements(scene: Scene, selection: ReadonlySet<string>, dire
 }
 
 type Alignment = 'left' | 'x-center' | 'right' | 'top' | 'y-center' | 'bottom';
+function arrangementUnits(scene: Scene, selection: ReadonlySet<string>) {
+  const chosen = selectedElements(scene, selection).filter(element => !element.locked);
+  const parents = new Map(chosen.map(element => [element.id, element.id]));
+  const groupOwners = new Map<string, string>();
+  function root(id: string): string {
+    const parent = parents.get(id)!;
+    if (parent === id) return id;
+    const leader = root(parent);
+    parents.set(id, leader);
+    return leader;
+  }
+  for (const element of chosen) {
+    const neighbors = [element.containerId, element.frameId];
+    for (const group of element.groupIds) {
+      const owner = groupOwners.get(group);
+      if (owner) neighbors.push(owner);
+      else groupOwners.set(group, element.id);
+    }
+    for (const other of neighbors) {
+      if (other && parents.has(other)) parents.set(root(element.id), root(other));
+    }
+  }
+
+  const groups = new Map<string, SceneElement[]>();
+  for (const element of chosen) {
+    const key = root(element.id);
+    const members = groups.get(key);
+    if (members) members.push(element);
+    else groups.set(key, [element]);
+  }
+  return [...groups.values()].map((elements) => {
+    const ids = new Set(elements.map(element => element.id));
+    const outer = elements.filter(element =>
+      !(element.containerId && ids.has(element.containerId)) && !(element.frameId && ids.has(element.frameId)));
+    return { ids, bounds: boundsOf(outer.length ? outer : elements)! };
+  });
+}
+
+export function arrangeableObjectCount(scene: Scene, selection: ReadonlySet<string>): number {
+  return arrangementUnits(scene, selection).length;
+}
+
 export function alignElements(scene: Scene, selection: ReadonlySet<string>, align: Alignment) {
-  const chosen = selectedElements(scene, selection);
-  const bounds = boundsOf(chosen);
-  if (!bounds) return scene;
+  const units = arrangementUnits(scene, selection);
+  if (units.length < 2) return scene;
+  const left = Math.min(...units.map(unit => unit.bounds.x));
+  const top = Math.min(...units.map(unit => unit.bounds.y));
+  const right = Math.max(...units.map(unit => unit.bounds.x + unit.bounds.width));
+  const bottom = Math.max(...units.map(unit => unit.bounds.y + unit.bounds.height));
+  const bounds = { x: left, y: top, width: right - left, height: bottom - top };
   const edges: Record<Alignment, (bounds: Bounds) => number> = {
     left: box => box.x, 'x-center': box => box.x + box.width / 2, right: box => box.x + box.width,
     top: box => box.y, 'y-center': box => box.y + box.height / 2, bottom: box => box.y + box.height,
   };
   const horizontal = ['left', 'x-center', 'right'].includes(align);
   let result = scene;
-  for (const element of chosen) {
-    const box = boundsOf([element]);
-    if (!box) continue;
-    const shift = edges[align](bounds) - edges[align](box);
-    result = moveElements({ ...result, elements: result.elements.map(item => item.id === element.id ? { ...item, groupIds: [] } : item) }, new Set([element.id]), { x: horizontal ? shift : 0, y: horizontal ? 0 : shift });
+  for (const unit of units) {
+    const shift = edges[align](bounds) - edges[align](unit.bounds);
+    result = moveElements(result, unit.ids, { x: horizontal ? shift : 0, y: horizontal ? 0 : shift });
   }
-  return { ...result, elements: result.elements.map(element => ({ ...element, groupIds: scene.elements.find(item => item.id === element.id)?.groupIds ?? [] })) };
+  return result;
 }
 
 export function distributeElements(scene: Scene, selection: ReadonlySet<string>, axis: 'x' | 'y') {
-  const sorted = selectedElements(scene, selection).sort((left, right) => left[axis] - right[axis]);
+  const sorted = arrangementUnits(scene, selection).sort((left, right) => left.bounds[axis] - right.bounds[axis]);
   if (sorted.length < 3) return scene;
   const size = axis === 'x' ? 'width' : 'height';
-  const first = sorted[0];
-  const last = sorted.at(-1)!;
-  const space = last[axis] + last[size] - first[axis] - sorted.reduce((total, item) => total + item[size], 0);
+  const first = sorted[0].bounds;
+  const last = sorted.at(-1)!.bounds;
+  const space = last[axis] + last[size] - first[axis] - sorted.reduce((total, unit) => total + unit.bounds[size], 0);
   let next = first[axis];
-  const positions = new Map(sorted.map(element => {
-    const position = next;
-    next += element[size] + space / (sorted.length - 1);
-    return [element.id, position];
-  }));
-  return withSelection(scene, selection, element => ({ ...element, [axis]: positions.get(element.id) ?? element[axis] }));
+  let result = scene;
+  for (const unit of sorted) {
+    const shift = next - unit.bounds[axis];
+    result = moveElements(result, unit.ids, { x: axis === 'x' ? shift : 0, y: axis === 'y' ? shift : 0 });
+    next += unit.bounds[size] + space / (sorted.length - 1);
+  }
+  return result;
 }
 
 export function flipElements(scene: Scene, selection: ReadonlySet<string>, axis: 'x' | 'y') {
@@ -113,12 +158,17 @@ export function rotateElements(scene: Scene, selection: ReadonlySet<string>, piv
   });
 }
 
+export function textMeasure(style: Style) {
+  const context = document.createElement('canvas').getContext('2d');
+  if (context) context.font = style.fontSize + 'px "' + style.fontFamily.replaceAll('"', '') + '", sans-serif';
+  return (line: string) => context?.measureText(line).width ?? line.length * style.fontSize * 0.58;
+}
+
 export function textElement(mode: Mode, content: string, at: Point, style: Style, existing?: SceneElement): SceneElement {
   const font = existing?.style ?? style;
-  const context = document.createElement('canvas').getContext('2d');
-  if (context) context.font = font.fontSize + 'px "' + font.fontFamily.replaceAll('"', '') + '", sans-serif';
   const lines = content.split(/\r?\n/);
-  const width = Math.max(12, ...lines.map(line => context?.measureText(line).width ?? line.length * font.fontSize * 0.58));
+  const measure = textMeasure(font);
+  const width = lines.reduce((maximum, line) => Math.max(maximum, measure(line)), 12);
   const height = font.fontSize * (existing?.lineHeight ?? 1.25) * lines.length;
   const element = makeElement('text', mode, { ...at, width, height }, { style: font, text: content });
   return existing ? { ...existing, text: content, width, height } : element;

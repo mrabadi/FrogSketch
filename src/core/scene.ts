@@ -37,6 +37,8 @@ export type SceneElement = Bounds & {
   frameId?: string;
   locked?: boolean;
   text?: string;
+  originalText?: string;
+  verticalAlign?: 'top' | 'middle' | 'bottom';
   points?: Point[];
   pressures?: number[];
   fileId?: string;
@@ -62,6 +64,34 @@ export type Scene = {
   files: Record<string, SceneFile>;
   legacy?: Record<string, unknown>;
 };
+
+export function isClosedLine(element: SceneElement): boolean {
+  const points = element.points;
+  if (element.kind !== 'line' || !points || points.length < 4) return false;
+  const first = points[0];
+  const last = points[points.length - 1];
+  return first.x === last.x && first.y === last.y;
+}
+
+export function elbowPoints(points: Point[]): Point[] {
+  if (points.length < 2) return points;
+  const route = [points[0]];
+  for (let index = 1; index < points.length; index++) {
+    const start = points[index - 1];
+    const end = points[index];
+    if (start.x !== end.x && start.y !== end.y) {
+      if (Math.abs(end.x - start.x) >= Math.abs(end.y - start.y)) {
+        const x = (start.x + end.x) / 2;
+        route.push({ x, y: start.y }, { x, y: end.y });
+      } else {
+        const y = (start.y + end.y) / 2;
+        route.push({ x: start.x, y }, { x: end.x, y });
+      }
+    }
+    route.push(end);
+  }
+  return route;
+}
 
 export function modeStyle(mode: Mode): Style {
   const professional = mode === 'professional';
@@ -188,6 +218,18 @@ function distanceToEdge(point: Point, start: Point, end: Point): number {
   return Math.hypot(point.x - (start.x + position * dx), point.y - (start.y + position * dy));
 }
 
+function insidePolygon(x: number, y: number, points: Point[]): boolean {
+  let inside = false;
+  for (let index = 1; index < points.length; index++) {
+    const a = points[index - 1];
+    const b = points[index];
+    if ((a.y > y) !== (b.y > y) && x < a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y)) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
 function intersects(element: SceneElement, point: Point, tolerance: number): boolean {
   const local = element.angle ? rotated(point, centerOf(element), -element.angle) : point;
   const x = local.x - element.x;
@@ -196,6 +238,8 @@ function intersects(element: SceneElement, point: Point, tolerance: number): boo
   const vertical = element.height / 2;
   const strokeTolerance = Math.max(tolerance, element.style.strokeWidth / 2 + 2);
   if (element.points?.length) {
+    if (isClosedLine(element) && !['transparent', 'none'].includes(element.style.fill.toLowerCase()) &&
+      insidePolygon(x, y, element.points)) return true;
     return element.points.some((start, index, points) =>
       distanceToEdge({ x, y }, start, points[index + 1] ?? start) <= strokeTolerance);
   }

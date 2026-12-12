@@ -1,0 +1,282 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { _electron as electron, type Page } from 'playwright';
+
+async function withEditor(run: (page: Page) => Promise<void>) {
+  const profile = await mkdtemp(path.join(tmpdir(), 'frogsketch-workflow-'));
+  const app = await electron.launch({
+    args: [process.env.FROGSKETCH_E2E_APP ?? '.'],
+    env: { ...process.env, FROGSKETCH_USER_DATA: profile },
+  });
+  try {
+    const page = await app.firstWindow();
+    await page.waitForURL(url => url.pathname.endsWith('/renderer/index.html'), { waitUntil: 'domcontentloaded' });
+    page.setDefaultTimeout(4000);
+    await page.getByRole('application', { name: 'Drawing canvas' }).waitFor();
+    await run(page);
+  } finally {
+    await app.evaluate(({ app: desktop }) => desktop.exit(0)).catch(() => {});
+    await app.close().catch(() => {});
+    await rm(profile, { force: true, recursive: true });
+  }
+}
+
+test('menu labels share a left edge regardless of checkmarks, shortcuts, and submenu indicators', () => withEditor(async (page) => {
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const settings = page.getByRole('menu', { name: 'Settings', exact: true });
+  const positions = await settings.locator('.menu-row > button > span:not([aria-hidden])').evaluateAll(nodes =>
+    nodes.map((node) => ({ label: node.textContent, left: node.getBoundingClientRect().left })));
+  assert.ok(positions.length >= 4);
+  const first = positions[0].left;
+  for (const row of positions) {
+    assert.ok(Math.abs(row.left - first) < 1,
+      `${row.label} begins at ${row.left}, while ${positions[0].label} begins at ${first}`);
+  }
+
+  await page.getByRole('button', { name: 'File', exact: true }).click();
+  const file = page.getByRole('menu', { name: 'File', exact: true });
+  const rows = await file.locator('.menu-row > button').evaluateAll(buttons =>
+    buttons.map((button) => ({
+      label: button.querySelector('span:not([aria-hidden])')?.getBoundingClientRect().left,
+      shortcut: button.querySelector('kbd')?.getBoundingClientRect().right,
+    })));
+  assert.ok(rows.every(row => row.label === rows[0].label));
+  const shortcuts = rows.flatMap(row => row.shortcut === undefined ? [] : [row.shortcut]);
+  assert.ok(shortcuts.length >= 2 && shortcuts.every(right => Math.abs(right - shortcuts[0]) < 1));
+}));
+
+async function drag(page: Page, x: number, y: number, dx: number, dy: number) {
+  const surface = await page.getByRole('application', { name: 'Drawing canvas' }).boundingBox();
+  assert.ok(surface);
+  await page.mouse.move(surface.x + x, surface.y + y);
+  await page.mouse.down();
+  await page.mouse.move(surface.x + x + dx, surface.y + y + dy, { steps: 5 });
+  await page.mouse.up();
+}
+
+test('opening and closing a context submenu by keyboard keeps focus in the right menu', () => withEditor(async (page) => {
+  await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
+  await drag(page, 345, 185, 130, 90);
+  const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+  const surface = await canvas.boundingBox();
+  assert.ok(surface);
+  await page.mouse.click(surface.x + 405, surface.y + 218, { button: 'right' });
+  const menu = page.getByRole('menu', { name: 'Canvas commands', exact: true });
+  const edit = menu.getByRole('menuitem', { name: 'Edit selection', exact: true });
+  await edit.focus();
+  await page.keyboard.press('ArrowRight');
+  const submenu = menu.getByRole('menu', { name: 'Edit selection', exact: true });
+  assert.equal(await submenu.count(), 1, 'ArrowRight opens a contextual submenu');
+  assert.equal(await submenu.getByRole('menuitem', { name: 'Duplicate', exact: true }).evaluate(node => node === document.activeElement), true);
+
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(await submenu.count(), 0);
+  assert.equal(await edit.evaluate(node => node === document.activeElement), true);
+  const artwork = canvas.locator('[data-kind=rectangle]');
+  const initial = (await artwork.boundingBox())!.x;
+  await page.keyboard.press('ArrowLeft');
+  assert.equal((await artwork.boundingBox())!.x, initial, 'Menu navigation must not move canvas objects');
+  await page.keyboard.press('Escape');
+  assert.equal(await menu.count(), 0);
+}));
+
+test('a drawn shape switches to Select unless the tool is locked for repeated drawing', () => withEditor(async (page) => {
+  const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+  const rectangle = page.getByRole('button', { name: 'Rectangle', exact: true });
+  await rectangle.click();
+  await drag(page, 325, 165, 128, 85);
+  assert.equal(await canvas.getAttribute('data-tool'), 'select', 'Shape creation should return to the selection tool');
+  assert.ok(await canvas.locator('[data-handle]').count() >= 4, 'The new object should be selected for editing');
+
+  await page.keyboard.press('q');
+  const lock = page.getByRole('button', { name: 'Keep selected tool active', exact: true });
+  assert.equal(await lock.getAttribute('aria-pressed'), 'true');
+  await rectangle.click();
+  await drag(page, 565, 165, 105, 80);
+  await drag(page, 565, 300, 120, 95);
+  assert.equal(await canvas.getAttribute('data-tool'), 'rectangle', 'A locked tool stays active');
+  assert.equal(await canvas.locator('[data-kind="rectangle"]').count(), 3);
+
+  await lock.click();
+  assert.equal(await lock.getAttribute('aria-pressed'), 'false');
+  await drag(page, 770, 320, 100, 65);
+  assert.equal(await canvas.getAttribute('data-tool'), 'select');
+}));
+
+test('successive clicks add connector vertices and finalize as one Undo step', () => withEditor(async (page) => {
+  const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+  const surface = await canvas.boundingBox();
+  assert.ok(surface);
+  const click = (x: number, y: number) => page.mouse.click(surface.x + x, surface.y + y);
+  const line = canvas.locator('[data-kind=line]');
+  const undo = page.getByRole('button', { name: 'Undo', exact: true });
+
+  await page.getByRole('button', { name: 'Line', exact: true }).click();
+  await click(300, 150);
+  assert.equal(await undo.isDisabled(), true, 'The first point does not commit a standalone line');
+  await click(445, 150);
+  await click(470, 245);
+  await page.keyboard.press('Enter');
+  assert.equal(await line.count(), 1);
+  assert.equal(await line.locator('path').getAttribute('d'), 'M0,0L145,0L170,95');
+  assert.equal(await canvas.getAttribute('data-tool'), 'select');
+  await page.keyboard.press('Control+z');
+  assert.equal(await line.count(), 0);
+  assert.equal(await undo.isDisabled(), true, 'Undo removes the entire connector together');
+
+  await page.getByRole('button', { name: 'Line', exact: true }).click();
+  await click(310, 200);
+  await click(410, 220);
+  await page.keyboard.press('Escape');
+  assert.equal(await line.count(), 0);
+  assert.equal(await undo.isDisabled(), true, 'Escaping a draft does not add a history step');
+}));
+
+test('a click within a selection focuses the clicked object while a drag moves the selection', () => withEditor(async (page) => {
+  const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+  const rectangle = page.getByRole('button', { name: 'Rectangle', exact: true });
+  await rectangle.click();
+  await drag(page, 290, 185, 105, 76);
+  await rectangle.click();
+  await drag(page, 540, 190, 120, 80);
+  const surface = await canvas.boundingBox();
+  assert.ok(surface);
+  const click = (x: number, y: number) => page.mouse.click(surface.x + x, surface.y + y);
+  await click(335, 218);
+  await page.keyboard.down('Shift');
+  await click(600, 228);
+  await page.keyboard.up('Shift');
+  const outline = canvas.locator('rect.selection-outline');
+  assert.equal(await outline.getAttribute('width'), '370');
+
+  await drag(page, 600, 228, 35, 35);
+  assert.equal(await outline.getAttribute('width'), '370');
+  await click(635, 263);
+  assert.equal(await outline.getAttribute('width'), '120', 'A click narrows the existing selection');
+}));
+
+test('line point editing adds a midpoint and deletes only the selected vertex', () => withEditor(async (page) => {
+  const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+  const surface = await canvas.boundingBox();
+  assert.ok(surface);
+  await page.getByRole('button', { name: 'Line', exact: true }).click();
+  await drag(page, 320, 165, 200, 0);
+  await page.mouse.click(surface.x + 410, surface.y + 165, { button: 'right' });
+  await page.getByRole('menuitem', { name: 'Edit line points', exact: true }).click();
+  const insertion = canvas.locator('[data-segment-index="1"]');
+  assert.equal(await insertion.count(), 1, 'Line editing offers a handle for adding a point between existing vertices');
+  const box = await insertion.boundingBox();
+  assert.ok(box);
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 85, { steps: 5 });
+  await page.mouse.up();
+  const line = canvas.locator('[data-kind="line"]');
+  assert.equal(await line.locator('path').getAttribute('d'), 'M0,0L100,85L200,0');
+  await page.keyboard.press('Delete');
+  assert.equal(await line.locator('path').getAttribute('d'), 'M0,0L200,0');
+  await page.keyboard.press('Control+z');
+  assert.equal(await line.locator('path').getAttribute('d'), 'M0,0L100,85L200,0');
+}));
+
+test('closing a line back at its starting point creates a fillable outline', () => withEditor(async (page) => {
+  const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+  const surface = await canvas.boundingBox();
+  assert.ok(surface);
+  await page.getByRole('button', { name: 'Line', exact: true }).click();
+  for (const [x, y] of [[290, 160], [480, 185], [380, 300], [290, 160]]) {
+    await page.mouse.click(surface.x + x, surface.y + y);
+  }
+  assert.equal(await canvas.getAttribute('data-tool'), 'select', 'Clicking the first point closes the outline');
+  const inspector = page.getByRole('complementary', { name: 'Properties', exact: true });
+  await inspector.getByRole('button', { name: 'Background #e6f0ec', exact: true }).click();
+  const artwork = canvas.locator('[data-kind="line"]');
+  assert.match(await artwork.locator('path[fill="#e6f0ec"]').getAttribute('d') ?? '', /Z$/);
+  await inspector.getByRole('group', { name: 'Fill', exact: true }).getByRole('button', { name: 'Hachure', exact: true }).click();
+  assert.match(await artwork.locator('path[fill^="url("]').getAttribute('d') ?? '', /Z$/);
+}));
+
+test('Zoom to fit leaves selected artwork clear of the left controls in a compact window', () => withEditor(async (page) => {
+  await page.setViewportSize({ width: 820, height: 630 });
+  await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
+  await drag(page, 300, 145, 380, 220);
+  await page.getByRole('button', { name: 'Codex', exact: true }).click();
+  await page.getByRole('button', { name: 'Zoom to fit', exact: true }).click();
+  const image = await page.locator('[data-kind="rectangle"]').boundingBox();
+  const controls = await page.getByRole('complementary', { name: 'Properties', exact: true }).boundingBox();
+  const canvas = await page.getByRole('application', { name: 'Drawing canvas' }).boundingBox();
+  assert.ok(image && controls && canvas);
+  assert.ok(image.x >= controls.x + controls.width + 10,
+    'Fitted artwork should be visible beside the controls. Left edge was ' + image.x);
+  assert.ok(image.x + image.width <= canvas.x + canvas.width - 10);
+}));
+
+test('all fill and stroke choices render, including rough strokes on rounded rectangles', () => withEditor(async (page) => {
+  await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
+  await drag(page, 325, 170, 180, 110);
+  const props = page.getByRole('complementary', { name: 'Properties', exact: true });
+  const artwork = page.getByRole('application', { name: 'Drawing canvas' }).locator('[data-kind="rectangle"]');
+  const option = (group: string, name: string) => props.getByRole('group', { name: group, exact: true }).getByRole('button', { name, exact: true });
+  await props.getByRole('button', { name: 'Background #e6f0ec', exact: true }).click();
+
+  const fill = artwork.locator('rect').first();
+  const patterns = new Set<string>();
+  for (const value of ['Hachure', 'Cross-hatch', 'Solid', 'Zigzag', 'Dots']) {
+    const button = option('Fill', value);
+    await button.click();
+    assert.equal(await button.getAttribute('aria-pressed'), 'true');
+    if (value === 'Solid') assert.equal(await fill.getAttribute('fill'), '#e6f0ec');
+    else {
+      assert.match(await fill.getAttribute('fill') ?? '', /^url\(/);
+      patterns.add(await artwork.locator('pattern').innerHTML());
+    }
+  }
+  assert.equal(patterns.size, 4, 'The four patterned fills have distinct SVG marks');
+  for (const [name, width] of [['Thin', '1'], ['Medium', '2'], ['Bold', '4']]) {
+    await option('Stroke width', name).click();
+    assert.equal(await fill.getAttribute('stroke-width'), width);
+  }
+  for (const [name, pattern] of [['Dashed', '16 12'], ['Dotted', '0 10'], ['Solid', null]] as const) {
+    await option('Stroke style', name).click();
+    assert.equal(await fill.getAttribute('stroke-dasharray'), pattern);
+  }
+  await option('Edges', 'Round').click();
+  assert.equal(await fill.getAttribute('rx'), '12');
+  const outlines = artwork.locator('g[stroke] > path');
+  await option('Sloppiness', 'Artist').click();
+  assert.equal(await outlines.count(), 2, 'Rounded objects retain both rough pencil strokes');
+  const first = await outlines.first().getAttribute('d');
+  await option('Sloppiness', 'Cartoonist').click();
+  assert.notEqual(await outlines.first().getAttribute('d'), first);
+  await option('Sloppiness', 'Architect').click();
+  assert.equal(await outlines.count(), 0);
+}));
+
+test('dragging an elbow arrow endpoint keeps the other endpoint anchored', () => withEditor(async (page) => {
+  const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+  const surface = await canvas.boundingBox();
+  assert.ok(surface);
+  await page.getByRole('button', { name: 'Arrow', exact: true }).click();
+  await drag(page, 320, 200, 220, 0);
+  await page.mouse.click(surface.x + 420, surface.y + 200, { button: 'right' });
+  await page.getByRole('menuitem', { name: 'Edit line points', exact: true }).click();
+  const handles = canvas.locator('[data-point-index]');
+  const start = await handles.first().boundingBox();
+  const end = await handles.last().boundingBox();
+  assert.ok(start && end);
+  const x = start.x + start.width / 2;
+  const y = start.y + start.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y + 80, { steps: 6 });
+  await page.mouse.up();
+
+  const moved = await handles.last().boundingBox();
+  assert.ok(moved && Math.abs(moved.x - end.x) < 1 && Math.abs(moved.y - end.y) < 1,
+    'Dragging one endpoint must leave the opposite endpoint in place');
+  const stroke = canvas.locator('[data-kind="arrow"] g[stroke] > path').first();
+  assert.equal(await stroke.getAttribute('d'), 'M0,80L110,80L110,0L220,0');
+}));

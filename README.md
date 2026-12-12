@@ -7,15 +7,17 @@ FrogSketch is a local drawing editor for the OfficeZoo suite. Create diagrams in
 Install the amd64 package from the directory containing the download.
 
 ```sh
-sudo apt install ./frogsketch_0.1.0_amd64.deb
+sudo apt install ./frogsketch_0.2.0_amd64.deb
 ```
 
 Launch **FrogSketch** from the applications menu or open an `.rbbt` file from the file manager.
 
-For a per-user or portable install, extract `frogsketch-0.1.0-linux-x64.tar.gz`. Run `./frogsketch` from the extracted directory. Run `./install-user.sh` there to add a desktop launcher and file association for your account.
+For a per-user or portable install, extract `frogsketch-0.2.0-linux-x64.tar.gz`. Run `./frogsketch` from the extracted directory. Run `./install-user.sh` there to add a desktop launcher and file association for your account.
 
 ## Work with drawings
 
+- Drawing tools and selected objects show their controls on the left. Open Stroke or Background for palettes, shades, and hex entry. Select multiple objects for alignment and distribution.
+- Double-click a shape or arrow to add or edit its label. Use **Q** to keep the selected drawing tool active. Click successive points to make a connector and press **Enter** to finish. Click a line's starting point again to close a fillable outline.
 - **Professional** uses Helvetica, clean strokes, and elbow connectors. **Sketch** uses Excalifont, rough strokes, and rounded connectors. The font picker works in either mode.
 - **Convert** previews either style for the selection or entire drawing. The conversion keeps arrowhead placement, fill presence, geometry, and bindings. Undo restores the original styling.
 - **Copy Image** or **Ctrl+Shift+C** copies the selection or full drawing as PNG. **Export** offers PNG, SVG, and PDF with a preview, padding, and transparent or canvas-colored backgrounds.

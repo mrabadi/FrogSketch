@@ -3,19 +3,19 @@ import type { Kind } from '../core/scene';
 
 export type Tool = Exclude<Kind, 'embeddable' | 'unknown'> | 'select' | 'hand' | 'eraser';
 
-export const tools: { id: Tool; label: string; shortcut: string }[] = [
-  { id: 'select', label: 'Select', shortcut: 'V' },
+export const tools: { id: Tool; label: string; shortcut: string; number?: string }[] = [
   { id: 'hand', label: 'Hand', shortcut: 'H' },
-  { id: 'rectangle', label: 'Rectangle', shortcut: 'R' },
-  { id: 'diamond', label: 'Diamond', shortcut: 'D' },
-  { id: 'ellipse', label: 'Ellipse', shortcut: 'O' },
-  { id: 'arrow', label: 'Arrow', shortcut: 'A' },
-  { id: 'line', label: 'Line', shortcut: 'L' },
-  { id: 'freedraw', label: 'Pen', shortcut: 'P' },
-  { id: 'text', label: 'Text', shortcut: 'T' },
-  { id: 'image', label: 'Insert image', shortcut: '9' },
+  { id: 'select', label: 'Select', shortcut: 'V', number: '1' },
+  { id: 'rectangle', label: 'Rectangle', shortcut: 'R', number: '2' },
+  { id: 'diamond', label: 'Diamond', shortcut: 'D', number: '3' },
+  { id: 'ellipse', label: 'Ellipse', shortcut: 'O', number: '4' },
+  { id: 'arrow', label: 'Arrow', shortcut: 'A', number: '5' },
+  { id: 'line', label: 'Line', shortcut: 'L', number: '6' },
+  { id: 'freedraw', label: 'Pen', shortcut: 'P', number: '7' },
+  { id: 'text', label: 'Text', shortcut: 'T', number: '8' },
+  { id: 'image', label: 'Insert image', shortcut: '9', number: '9' },
   { id: 'frame', label: 'Frame', shortcut: 'F' },
-  { id: 'eraser', label: 'Eraser', shortcut: 'E' },
+  { id: 'eraser', label: 'Eraser', shortcut: 'E', number: '0' },
 ];
 
 const icons: Record<string, ReactNode> = {
@@ -41,6 +41,8 @@ const icons: Record<string, ReactNode> = {
   plus: <path d="M5 12h14m-7-7v14" />,
   fit: <path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5" />,
   layers: <path d="m12 4 9 5-9 5-9-5 9-5Zm9 9-9 5-9-5m18 4-9 5-9-5" />,
+  lock: <><rect x="6" y="10" width="12" height="10" rx="2" /><path d="M8.5 10V7a3.5 3.5 0 0 1 7 0v3m-3.5 4v2.5" /></>,
+  unlock: <><rect x="6" y="10" width="12" height="10" rx="2" /><path d="M8.5 10V7a3.5 3.5 0 0 1 6.7-1.4M12 14v2.5" /></>,
   x: <path d="m6 6 12 12M18 6 6 18" />,
 };
 
@@ -48,12 +50,25 @@ export function Icon({ name }: { name: string }) {
   return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{icons[name]}</svg>;
 }
 
-export function ToolDock({ active, onChoose }: { active: Tool; onChoose: (tool: Tool) => void }) {
+export function ToolDock({ active, onChoose, locked, onLock }: {
+  active: Tool;
+  onChoose: (tool: Tool) => void;
+  locked: boolean;
+  onLock: () => void;
+}) {
   return (
     <div className="tool-dock" role="toolbar" aria-label="Drawing tools">
+      <button type="button" aria-label="Keep selected tool active" aria-keyshortcuts="Q"
+        title="Keep selected tool active (Q)" aria-pressed={locked} onClick={onLock}>
+        <Icon name={locked ? 'lock' : 'unlock'} />
+      </button>
+      <span className="tool-divider" aria-hidden="true" />
       {tools.map(tool =>
-        <button key={tool.id} type="button" title={tool.label + ' (' + tool.shortcut + ')'} aria-label={tool.label} aria-pressed={active === tool.id} onClick={() => onChoose(tool.id)}>
+        <button key={tool.id} type="button" title={tool.label + ' (' + tool.shortcut + ')'}
+          aria-keyshortcuts={tool.number && tool.number !== tool.shortcut ? tool.shortcut + ' ' + tool.number : tool.shortcut}
+          aria-label={tool.label} aria-pressed={active === tool.id} onClick={() => onChoose(tool.id)}>
           <Icon name={tool.id} />
+          {tool.number && <span className="tool-number" aria-hidden="true">{tool.number}</span>}
         </button>,
       )}
     </div>

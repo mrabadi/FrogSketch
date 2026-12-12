@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Point } from '../core/scene';
 
 export type Command = {
@@ -11,24 +11,57 @@ export type Command = {
   detail?: string;
 };
 
-export function MenuList({ items, dismiss, label }: { items: (Command | null)[]; dismiss: () => void; label: string }) {
+type MenuListProps = {
+  items: (Command | null)[];
+  dismiss: () => void;
+  label: string;
+  returnToParent?: () => void;
+};
+
+function Submenu({ item, dismiss, returnToParent }: { item: Command; dismiss: () => void; returnToParent: () => void }) {
+  const popup = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!popup.current) return;
+    const rect = popup.current.getBoundingClientRect();
+    if (rect.right > window.innerWidth - 8) popup.current.dataset.opensLeft = 'true';
+    const verticalCorrection = rect.bottom - (window.innerHeight - 8);
+    if (verticalCorrection > 0) popup.current.style.top = `${-5 - verticalCorrection}px`;
+  }, []);
+  return <div ref={popup} className="submenu">
+    <MenuList label={item.name} items={item.children ?? []} dismiss={dismiss} returnToParent={returnToParent} />
+  </div>;
+}
+
+export function MenuList({ items, dismiss, label, returnToParent }: MenuListProps) {
   const root = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const hasCheckmarks = items.some((item) => item?.checked !== undefined);
 
   useEffect(() => {
-    root.current?.querySelector<HTMLButtonElement>('button:not([disabled])')?.focus();
+    root.current?.querySelector<HTMLButtonElement>(':scope > .menu-row > button:not([disabled])')?.focus();
   }, []);
 
   return <div className="menu-list" ref={root} role="menu" aria-label={label} onKeyDown={event => {
+    if (event.defaultPrevented) return;
+    const options = Array.from(root.current?.querySelectorAll<HTMLButtonElement>(':scope > .menu-row > button:not([disabled])') ?? []);
+    const active = options.find((button) => button === document.activeElement);
+    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+      event.preventDefault();
+      if (event.key === 'ArrowRight' && active?.getAttribute('aria-haspopup') === 'menu') {
+        setExpanded(active.getAttribute('aria-label'));
+      }
+      if (event.key === 'ArrowLeft') returnToParent?.();
+      return;
+    }
     if (event.key === 'Escape') {
       event.preventDefault();
       dismiss();
+      return;
     }
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
-    const options = Array.from(root.current?.querySelectorAll<HTMLButtonElement>('button:not([disabled])') ?? []);
     if (!options.length) return;
-    const index = options.findIndex(option => option === document.activeElement);
+    const index = active ? options.indexOf(active) : -1;
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
     options[next]?.focus();
   }}>
@@ -51,12 +84,16 @@ export function MenuList({ items, dismiss, label }: { items: (Command | null)[];
             }
           }}
         >
-          {item.checked !== undefined && <span className="menu-check" aria-hidden="true">{item.checked ? '✓' : ''}</span>}
-          <span>{item.name}</span>
+          {hasCheckmarks && <span className="menu-check" aria-hidden="true">{item.checked ? '✓' : ''}</span>}
+          <span className="menu-label">{item.name}</span>
           {item.keys && <kbd>{item.keys}</kbd>}
           {item.children && <span className="menu-arrow" aria-hidden="true">›</span>}
         </button>
-        {item.children && expanded === item.name && <div className="submenu"><MenuList label={item.name} items={item.children} dismiss={dismiss} /></div>}
+        {item.children && expanded === item.name && <Submenu item={item} dismiss={dismiss} returnToParent={() => {
+          setExpanded(null);
+          const buttons = root.current?.querySelectorAll<HTMLButtonElement>(':scope > .menu-row > button');
+          Array.from(buttons ?? []).find(button => button.getAttribute('aria-label') === item.name)?.focus();
+        }} />}
       </div>
     ) : <hr role="separator" key={'separator-' + index} />)}
   </div>;
@@ -82,7 +119,9 @@ export function MenuButton({ label, items }: { label: string; items: (Command | 
   }, [opened]);
 
   return <div className="menu-anchor" ref={group}>
-    <button type="button" ref={opener} className="plain-button" aria-haspopup="menu" aria-expanded={opened} onClick={() => setOpened(!opened)}>{label}</button>
+    <button type="button" ref={opener} className="plain-button" aria-haspopup="menu" aria-expanded={opened}
+      onClick={() => setOpened(!opened)}
+      onKeyDown={event => { if (event.key === 'ArrowDown') { event.preventDefault(); setOpened(true); } }}>{label}</button>
     {opened && <div className="menu-popover"><MenuList label={label} items={items} dismiss={dismiss} /></div>}
   </div>;
 }

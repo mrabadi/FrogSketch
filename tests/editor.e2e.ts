@@ -210,7 +210,7 @@ test('export displays the complete drawing preview and keeps controls within a c
     await page.setViewportSize({ width: 820, height: 680 });
     const canvas = (await page.getByLabel('Drawing canvas', { exact: true }).boundingBox())!;
     await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
-    await page.mouse.move(canvas.x + 200, canvas.y + 115);
+    await page.mouse.move(canvas.x + 245, canvas.y + 115);
     await page.mouse.down();
     await page.mouse.move(canvas.x + 660, canvas.y + 520, { steps: 5 });
     await page.mouse.up();

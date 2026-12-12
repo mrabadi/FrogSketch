@@ -39,6 +39,7 @@ export interface DesktopBridge {
   readClipboard(): Promise<ClipboardContents>;
   confirmDiscard(): Promise<'save' | 'discard' | 'cancel'>;
   showItem(fileId: string): Promise<void>;
+  openLink(url: string): Promise<void>;
   quit(): Promise<void>;
   completeClose(allow: boolean): Promise<void>;
   onCloseRequest(callback: () => void): () => void;

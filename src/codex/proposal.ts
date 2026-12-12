@@ -224,7 +224,10 @@ function changeElement(
   const next = { ...element, x, y, width, height, style: { ...element.style } };
   if (changes.text !== undefined) {
     if (element.kind === 'frame') next.name = changes.text;
-    else next.text = changes.text;
+    else {
+      next.text = changes.text;
+      next.originalText = undefined;
+    }
   }
   if (changes.startElementId !== undefined) next.startBinding = { elementId: resolve(changes.startElementId) };
   if (changes.endElementId !== undefined) next.endBinding = { elementId: resolve(changes.endElementId) };

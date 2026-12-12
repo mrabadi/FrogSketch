@@ -93,6 +93,9 @@ function readElement(input: unknown, mode: Mode, legacy: boolean): SceneElement 
     containerId: optionalString(data.containerId),
     fileId: optionalString(data.fileId),
     text: typeof data.text === 'string' ? data.text : undefined,
+    originalText: typeof data.originalText === 'string' ? data.originalText : undefined,
+    verticalAlign: data.verticalAlign === 'top' || data.verticalAlign === 'middle' || data.verticalAlign === 'bottom'
+      ? data.verticalAlign : undefined,
     points: Array.isArray(data.points) ? data.points.map(point) : undefined,
     pressures: Array.isArray(data.pressures) ? data.pressures.map((value) => finite(value, 0.5)) : undefined,
     locked: data.locked === true || undefined,
@@ -198,8 +201,8 @@ function legacyElement(element: SceneElement, index: number, boundElements: Arra
   };
   if (element.kind === 'text') return {
     ...common, fontFamily: fontId, fontFamilyName: style.fontFamily, fontSize: style.fontSize,
-    text: element.text ?? '', originalText: element.text ?? '', textAlign: style.textAlign,
-    verticalAlign: str(legacy?.verticalAlign, 'middle'), containerId: element.containerId ?? null,
+    text: element.text ?? '', originalText: element.originalText ?? element.text ?? '', textAlign: style.textAlign,
+    verticalAlign: element.verticalAlign ?? str(legacy?.verticalAlign, 'middle'), containerId: element.containerId ?? null,
     lineHeight: element.lineHeight ?? 1.25, autoResize: legacy?.autoResize !== false,
   };
   if (element.kind === 'line' || element.kind === 'arrow' || element.kind === 'freedraw') return {

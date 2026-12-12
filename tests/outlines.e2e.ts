@@ -48,14 +48,14 @@ test('Sketch diamonds and rectangles retain four vertices, and ellipse outlines 
     const paths = (kind: string) => canvas.locator(`[data-kind="${kind}"] g[stroke] path`)
       .evaluateAll(items => items.map(item => item.getAttribute('d') ?? ''));
 
-    await draw('Diamond', 200, 125, 160, 100);
+    await draw('Diamond', 255, 125, 160, 100);
     const diamondOutline = await paths('diamond');
     checkCorners(diamondOutline, ['80,0', '160,50', '80,100', '0,50'], 'diamond');
 
     await draw('Rectangle', 420, 155, 130, 70);
     checkCorners(await paths('rectangle'), ['0,0', '130,0', '130,70', '0,70'], 'rectangle');
 
-    await draw('Ellipse', 210, 315, 160, 90);
+    await draw('Ellipse', 265, 315, 160, 90);
     const ellipseOutline = await paths('ellipse');
     assert.equal(ellipseOutline.length, 2);
     for (const outline of ellipseOutline) {

@@ -9,7 +9,8 @@ import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 
 const run = promisify(execFile);
-const packageDirectory = path.resolve(process.argv[2] ?? 'release/frogsketch-0.1.0-linux-x64');
+const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+const packageDirectory = path.resolve(process.argv[2] ?? `release/frogsketch-${version}-linux-x64`);
 const evidence = path.resolve(process.argv[3] ?? 'test-results/desktop');
 const scratch = await mkdtemp(path.join(tmpdir(), 'frogsketch-installed-'));
 const children = new Set();

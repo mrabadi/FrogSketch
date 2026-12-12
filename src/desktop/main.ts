@@ -1,3 +1,4 @@
+import { externalDrawingUrl } from '../core/links';
 import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, session, shell } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
 import { randomUUID } from 'node:crypto';
@@ -290,6 +291,11 @@ function registerServices(): void {
   handle('reveal', (id: string) => {
     const file = files.listRecents().find((entry) => entry.id === id);
     if (file) shell.showItemInFolder(file.path);
+  });
+  handle('open-link', async (value: unknown) => {
+    const url = externalDrawingUrl(value);
+    if (!url) throw new Error('Only HTTP and HTTPS links can open outside the drawing.');
+    await shell.openExternal(url);
   });
   handle('listen-open', () => {
     listeningForOpen = true;
