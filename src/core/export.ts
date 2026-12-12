@@ -12,6 +12,23 @@ export function arrowSize(element: SceneElement): number {
   return Math.max(9, element.style.strokeWidth * 4);
 }
 
+export function pressureOutline(points: Point[], pressures: number[], width: number): Point[] {
+  if (points.length < 2) return [];
+  const left: Point[] = [];
+  const right: Point[] = [];
+  points.forEach((point, index) => {
+    const previous = points[Math.max(0, index - 1)];
+    const next = points[Math.min(points.length - 1, index + 1)];
+    const angle = Math.atan2(next.y - previous.y, next.x - previous.x) + Math.PI / 2;
+    const radius = width * (0.2 + 0.5 * Math.max(0, Math.min(1, pressures[index] ?? 0.5)));
+    const x = Math.cos(angle) * radius;
+    const y = Math.sin(angle) * radius;
+    left.push({ x: point.x + x, y: point.y + y });
+    right.push({ x: point.x - x, y: point.y - y });
+  });
+  return [...left, ...right.reverse()];
+}
+
 function arrowHeadBounds(element: SceneElement, head: Head, tip: Point, neighbor: Point): Bounds | null {
   if (head === 'none') return null;
   const radius = arrowSize(element);
@@ -30,6 +47,9 @@ function arrowHeadBounds(element: SceneElement, head: Head, tip: Point, neighbor
 }
 
 function paintedBounds(element: SceneElement): Bounds {
+  if (element.kind === 'freedraw' && element.points && element.points.length > 1 && element.pressures?.length) {
+    return boundsOf([{ ...element, points: pressureOutline(element.points, element.pressures, element.style.strokeWidth) }])!;
+  }
   const bounds = boundsOf([element])!;
   const outline = element.kind === 'image' || element.kind === 'text' ? 0 :
     element.style.stroke === 'transparent' ? 0 : element.style.strokeWidth / 2;

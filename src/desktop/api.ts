@@ -13,6 +13,7 @@ export type OpenedDrawing = {
 
 export type RecoveredDrawing = {
   data: Uint8Array;
+  filename: string;
   dirty: boolean;
   file: DrawingFile | null;
 };
@@ -28,10 +29,10 @@ export type ExportFormat = 'png' | 'svg' | 'pdf';
 export interface DesktopBridge {
   openDrawing(request?: { recentId?: string; ingressId?: string }): Promise<OpenedDrawing | null>;
   activateDrawing(id: string | null): Promise<void>;
-  saveDrawing(request: { data: Uint8Array; saveAs?: boolean; suggestedName?: string }): Promise<DrawingFile | null>;
+  saveDrawing(request: { data: Uint8Array; fileId: string | null; saveAs?: boolean; suggestedName?: string }): Promise<DrawingFile | null>;
   saveLibrary(request: { data: Uint8Array }): Promise<{ name: string; path: string } | null>;
   listRecents(): Promise<DrawingFile[]>;
-  saveRecovery(recovery: { data: Uint8Array; dirty: boolean } | null): Promise<void>;
+  saveRecovery(recovery: { data: Uint8Array; dirty: boolean } | null, fileId: string | null): Promise<void>;
   loadRecovery(): Promise<RecoveredDrawing | null>;
   pickImage(): Promise<{ name: string; mimeType: string; data: Uint8Array } | null>;
   exportImage(request: { format: ExportFormat; data: Uint8Array; suggestedName?: string }): Promise<{ name: string; path: string } | null>;

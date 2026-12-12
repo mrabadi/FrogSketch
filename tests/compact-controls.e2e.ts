@@ -18,6 +18,22 @@ test('the compact drawing toolbar and Library have independent mouse targets wit
     await page.getByRole('button', { name: 'Codex', exact: true }).click();
     await page.getByRole('complementary', { name: 'Codex', exact: true }).waitFor();
     const toolbar = page.getByRole('toolbar', { name: 'Drawing tools', exact: true });
+
+    for (const width of [1000, 940, 900, 876, 820, 720, 640]) {
+      await page.setViewportSize({ width, height: 620 });
+      const dimensions = await page.getByLabel('Drawing mode', { exact: true }).evaluate((element) => {
+        const natural = element.cloneNode(true) as HTMLSelectElement;
+        natural.style.cssText = 'position: absolute; visibility: hidden; width: auto;';
+        element.after(natural);
+        const intrinsic = natural.getBoundingClientRect().width;
+        natural.remove();
+        const header = element.closest('header')!;
+        return { actual: element.getBoundingClientRect().width, intrinsic, overflow: header.scrollWidth - header.clientWidth };
+      });
+      assert.ok(dimensions.actual >= dimensions.intrinsic,
+        'Professional must be fully visible at ' + width + ' px: ' + JSON.stringify(dimensions));
+      assert.equal(dimensions.overflow, 0, 'The header must fit at ' + width + ' px');
+    }
     const eraser = toolbar.getByRole('button', { name: 'Eraser', exact: true });
     const library = page.getByRole('button', { name: 'Library', exact: true });
 

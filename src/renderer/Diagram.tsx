@@ -1,7 +1,7 @@
 import { useId } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import rough from 'roughjs';
-import { arrowSize, exportLayout, type ExportOptions } from '../core/export';
+import { arrowSize, exportLayout, pressureOutline, type ExportOptions } from '../core/export';
 import { legacyPngMetadata, legacySvgMetadata } from '../core/formats';
 import { isClosedLine, type Head, type Point, type Scene, type SceneElement, type SceneFile } from '../core/scene';
 import '../../assets/fonts/fonts.css';
@@ -147,23 +147,6 @@ function strokeDash(element: SceneElement) {
     strokeStyle === 'dotted' ? `0 ${strokeWidth * 2.5}` : undefined;
 }
 
-function penOutline(points: Point[], pressures: number[], width: number) {
-  if (points.length < 2) return '';
-  const left: Point[] = [];
-  const right: Point[] = [];
-  points.forEach((point, index) => {
-    const previous = points[Math.max(0, index - 1)];
-    const next = points[Math.min(points.length - 1, index + 1)];
-    const angle = Math.atan2(next.y - previous.y, next.x - previous.x) + Math.PI / 2;
-    const radius = width * (0.2 + 0.5 * Math.max(0, Math.min(1, pressures[index] ?? 0.5)));
-    const x = Math.cos(angle) * radius;
-    const y = Math.sin(angle) * radius;
-    left.push({ x: point.x + x, y: point.y + y });
-    right.push({ x: point.x - x, y: point.y - y });
-  });
-  return linePath([...left, ...right.reverse()], true) + 'Z';
-}
-
 function LinearArtwork({ element, patternId }: { element: SceneElement; patternId: string }) {
   const points = element.points?.length ? element.points : [{ x: 0, y: 0 }, { x: element.width, y: element.height }];
   const { stroke, strokeWidth, roughness, startHead, endHead } = element.style;
@@ -172,7 +155,8 @@ function LinearArtwork({ element, patternId }: { element: SceneElement; patternI
   const closed = isClosedLine(element);
   const path = linePath(points, !closed && (element.style.arrowStyle === 'round' || pen)) + (closed ? 'Z' : '');
   const patterned = closed && element.style.fill !== 'transparent' && element.style.fillStyle !== 'solid';
-  const pressurePath = pen && element.pressures?.length ? penOutline(points, element.pressures, strokeWidth) : '';
+  const pressurePath = pen && points.length > 1 && element.pressures?.length ?
+    linePath(pressureOutline(points, element.pressures, strokeWidth), true) + 'Z' : '';
   const endpoint = points.at(-1)!;
   const firstNeighbor = points.find((point) => point.x !== points[0].x || point.y !== points[0].y) ?? endpoint;
   const lastNeighbor = points.findLast((point) => point.x !== endpoint.x || point.y !== endpoint.y) ?? points[0];
@@ -370,8 +354,8 @@ export async function exportGraphic(scene: Scene, options: ExportOptions = {}) {
     const family = /font-family: ([^;]+);/.exec(rule)?.[1];
     return family && bundledFamilies.has(family);
   }).join('\n');
-  const svg = renderToStaticMarkup(<svg xmlns="http://www.w3.org/2000/svg" width={bounds.width}
-    height={bounds.height} viewBox={viewBox}>
+  const svg = renderToStaticMarkup(<svg xmlns="http://www.w3.org/2000/svg" width={width}
+    height={height} viewBox={viewBox}>
     {exportFontRules && <style>{exportFontRules}</style>}
     {options.background && <rect {...bounds} fill={scene.background} />}
     <SceneArtwork scene={scene} elements={elements} />

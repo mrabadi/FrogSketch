@@ -465,7 +465,6 @@ export class CodexService implements CodexBridge {
     const active = this.#active;
     if (!active || !active.threadId || params.threadId !== active.threadId) return;
     const turn = record(params.turn);
-    if (method === 'turn/started' && !active.turnId) active.turnId = string(turn.id);
     if (method === 'item/agentMessage/delta' && active.turnId &&
         params.turnId === active.turnId && !active.interrupted) {
       const text = string(params.delta).slice(0, textLimit - active.text.length);

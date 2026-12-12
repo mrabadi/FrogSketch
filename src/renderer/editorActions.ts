@@ -1,13 +1,18 @@
-import { boundsOf, duplicateElements, makeElement, moveElements, reflowArrowBindings, rotated, selectedElements } from '../core/scene';
+import { boundsOf, duplicateElements, editableSelection, ExactSelection, makeElement, moveElements, reflowArrowBindings, rotated, selectedElements } from '../core/scene';
 import type { Bounds, Mode, Point, Scene, SceneElement, Style } from '../core/scene';
 
-export function withSelection(scene: Scene, selection: ReadonlySet<string>, update: (element: SceneElement) => SceneElement) {
-  const ids = new Set(selectedElements(scene, selection).map(element => element.id));
-  return { ...scene, elements: scene.elements.map(element => ids.has(element.id) ? update(element) : element) };
+export function withSelection(scene: Scene, selection: ReadonlySet<string>, update: (element: SceneElement) => SceneElement,
+  { allowLocked = false } = {}) {
+  const chosen = allowLocked ? selectedElements(scene, selection) : editableSelection(scene, selection);
+  if (!chosen.length) return scene;
+  const ids = new Set(chosen.map(element => element.id));
+  const elements = scene.elements.map(element => ids.has(element.id) ? update(element) : element);
+  return elements.some((element, index) => element !== scene.elements[index]) ? { ...scene, elements } : scene;
 }
 
 export function withoutElements(scene: Scene, selection: ReadonlySet<string>) {
-  const ids = new Set(selectedElements(scene, selection).map(element => element.id));
+  const ids = new Set(editableSelection(scene, selection).map(element => element.id));
+  if (!ids.size) return scene;
   return { ...scene, elements: scene.elements.filter(element => !ids.has(element.id)).map(element => ({
     ...element,
     containerId: element.containerId && ids.has(element.containerId) ? undefined : element.containerId,
@@ -24,7 +29,8 @@ export function appendCopy(scene: Scene, incoming: SceneElement[], files: Scene[
 }
 
 export function orderElements(scene: Scene, selection: ReadonlySet<string>, direction: 'front' | 'forward' | 'back' | 'backward') {
-  const chosen = selectedElements(scene, selection);
+  const chosen = editableSelection(scene, selection);
+  if (!chosen.length) return scene;
   const ids = new Set(chosen.map(element => element.id));
   const rest = scene.elements.filter(element => !ids.has(element.id));
   if (direction === 'front') return { ...scene, elements: [...rest, ...chosen] };
@@ -45,7 +51,8 @@ export function orderElements(scene: Scene, selection: ReadonlySet<string>, dire
 
 type Alignment = 'left' | 'x-center' | 'right' | 'top' | 'y-center' | 'bottom';
 function arrangementUnits(scene: Scene, selection: ReadonlySet<string>) {
-  const chosen = selectedElements(scene, selection).filter(element => !element.locked);
+  const chosen = editableSelection(scene, selection);
+  const exact = selection instanceof ExactSelection;
   const parents = new Map(chosen.map(element => [element.id, element.id]));
   const groupOwners = new Map<string, string>();
   function root(id: string): string {
@@ -57,10 +64,12 @@ function arrangementUnits(scene: Scene, selection: ReadonlySet<string>) {
   }
   for (const element of chosen) {
     const neighbors = [element.containerId];
-    for (const group of element.groupIds) {
-      const owner = groupOwners.get(group);
-      if (owner) neighbors.push(owner);
-      else groupOwners.set(group, element.id);
+    if (!exact) {
+      for (const group of element.groupIds) {
+        const owner = groupOwners.get(group);
+        if (owner) neighbors.push(owner);
+        else groupOwners.set(group, element.id);
+      }
     }
     for (const other of neighbors) {
       if (other && parents.has(other)) parents.set(root(element.id), root(other));
@@ -75,7 +84,7 @@ function arrangementUnits(scene: Scene, selection: ReadonlySet<string>) {
     else groups.set(key, [element]);
   }
   return [...groups.values()].map((elements) => {
-    const ids = new Set(elements.map(element => element.id));
+    const ids = new ExactSelection(elements.map(element => element.id));
     const outer = elements.filter(element => !(element.containerId && ids.has(element.containerId)));
     return { ids, bounds: boundsOf(outer.length ? outer : elements)! };
   });
@@ -144,10 +153,11 @@ export function distributeElements(scene: Scene, selection: ReadonlySet<string>,
 }
 
 export function flipElements(scene: Scene, selection: ReadonlySet<string>, axis: 'x' | 'y') {
-  const box = boundsOf(selectedElements(scene, selection));
+  const chosen = editableSelection(scene, selection);
+  const box = boundsOf(chosen);
   if (!box) return scene;
   const size = axis === 'x' ? 'width' : 'height';
-  return withSelection(scene, selection, element => ({
+  const reflected = withSelection(scene, selection, element => ({
     ...element,
     [axis]: box[axis] * 2 + box[size] - element[axis] - element[size],
     angle: -element.angle,
@@ -155,6 +165,7 @@ export function flipElements(scene: Scene, selection: ReadonlySet<string>, axis:
     elbowWaypoints: element.elbowWaypoints?.map(point => ({ ...point, [axis]: element[size] - point[axis] })),
     imageScale: element.kind === 'image' ? [axis === 'x' ? -(element.imageScale?.[0] ?? 1) : element.imageScale?.[0] ?? 1, axis === 'y' ? -(element.imageScale?.[1] ?? 1) : element.imageScale?.[1] ?? 1] : element.imageScale,
   }));
+  return reflowArrowBindings(scene, reflected, { axis, ids: new Set(chosen.map(element => element.id)) });
 }
 
 export function resizeElements(scene: Scene, selection: ReadonlySet<string>, original: Bounds, resized: Bounds) {

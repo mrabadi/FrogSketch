@@ -150,6 +150,33 @@ test('canonical ports rotate with rectangles, diamonds, and ellipses', () => {
   }
 });
 
+test('moving an unlocked member of a group keeps a locked sibling and its label in place', () => {
+  const scene = editor.emptyScene();
+  const bounds = { x: 20, y: 30, width: 100, height: 70 };
+  const locked = editor.makeElement('rectangle', scene.mode, bounds, { locked: true, groupIds: ['group'] });
+  const label = editor.makeElement('text', scene.mode, bounds, { containerId: locked.id, groupIds: ['group'] });
+  const unlocked = editor.makeElement('ellipse', scene.mode, { ...bounds, x: 200 }, { groupIds: ['group'] });
+  scene.elements = [locked, label, unlocked];
+  const moved = editor.moveElements(scene, new Set([unlocked.id]), { x: 70, y: 30 });
+  assert.equal(moved.elements[2].x, 270);
+  assert.strictEqual(moved.elements[0], locked);
+  assert.strictEqual(moved.elements[1], label);
+});
+
+test('rotated ellipses and diamonds have bounds that touch their visible outlines', () => {
+  const center = { x: 250, y: 180 };
+  for (const kind of ['ellipse', 'diamond'] as const) {
+    const element = editor.makeElement(kind, 'professional',
+      { x: center.x - 50, y: center.y - 30, width: 100, height: 60 }, { angle: Math.PI / 4 });
+    const actual = editor.boundsOf([element])!;
+    const size = kind === 'ellipse' ? Math.sqrt(6800) : 100 / Math.SQRT2;
+    const expected = { x: center.x - size / 2, y: center.y - size / 2, width: size, height: size };
+    for (const key of ['x', 'y', 'width', 'height'] as const) {
+      assert.ok(Math.abs(actual[key] - expected[key]) < 1e-8, `${kind} ${key}: ${actual[key]} should match ${expected[key]}`);
+    }
+  }
+});
+
 test('port preference is ten screen pixels along the outline while other points can still attach', () => {
   const scene = editor.emptyScene();
   scene.elements.push(editor.makeElement('rectangle', 'professional', { x: 100, y: 100, width: 160, height: 120 }));

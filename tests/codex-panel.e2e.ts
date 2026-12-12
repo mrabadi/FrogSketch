@@ -2,13 +2,26 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { _electron as electron } from 'playwright';
-import type { CodexRequest, CodexResult, CodexState } from '../src/codex/types';
+import { build } from 'esbuild';
+import type { CodexService } from '../src/codex/service';
+import type { CodexRequest } from '../src/codex/types';
 
-test('reviewing a Codex proposal leaves the canvas unchanged until Accept and supports Undo', async () => {
+test('Codex can recover from a failed or disconnected turn, stop a response, and review changes', async () => {
   const profile = await mkdtemp(path.join(tmpdir(), 'frogsketch-codex-e2e-'));
   try {
+    const bundle = path.join(profile, 'codex-test.cjs');
+    await build({
+      entryPoints: [fileURLToPath(new URL('../src/codex/service.ts', import.meta.url))],
+      outfile: bundle,
+      bundle: true,
+      platform: 'node',
+      format: 'cjs',
+      logLevel: 'silent',
+    });
+    const command = [process.execPath, fileURLToPath(new URL('./fixtures/codex-app-server.mjs', import.meta.url))] as const;
     const app = await electron.launch({
       args: [`--user-data-dir=${profile}`, process.env.FROGSKETCH_E2E_APP ?? '.'],
       env: { ...process.env, FROGSKETCH_USER_DATA: profile },
@@ -17,41 +30,80 @@ test('reviewing a Codex proposal leaves the canvas unchanged until Accept and su
     try {
       const page = await app.firstWindow();
       page.setDefaultTimeout(5_000);
-      await app.evaluate(({ ipcMain }) => {
-        const channels = ['frogsketch:codex-connect', 'frogsketch:codex-send'];
-        for (const channel of channels) ipcMain.removeHandler(channel);
-        ipcMain.handle(channels[0], (): CodexState => ({
-          status: 'connected',
-          models: [{
-            id: 'fixture', name: 'Fixture', efforts: ['low'], defaultEffort: 'low',
-            tiers: [], isDefault: true,
-          }],
-        }));
-        ipcMain.handle(channels[1], (event, request: CodexRequest): CodexResult => {
-          if (request.prompt !== 'Add a review step' || request.elements.length || request.effort !== 'low') {
-            throw new Error('The active drawing and settings were not sent.');
-          }
-          event.sender.send('frogsketch:codex-event', { type: 'delta', text: 'Review this change.' });
-          return {
-            text: 'Review this change.',
-            proposal: {
-              documentId: request.documentId, revision: request.revision, summary: 'Add a review step',
-              operations: [{ type: 'add', element: {
-                kind: 'rectangle', x: 170, y: 170, width: 160, height: 65, label: 'Review',
-              } }],
-            },
-          };
+      await app.evaluate(({ ipcMain, BrowserWindow, app: desktop }, { bundle, command }) => {
+        const requireBundle = process.getBuiltinModule('module').createRequire(bundle);
+        const Service: typeof CodexService = requireBundle(bundle).CodexService;
+        const codex = new Service({ version: desktop.getVersion(), command });
+        const subscribe = codex.subscribe(event => {
+          BrowserWindow.getAllWindows()[0]?.webContents.send('frogsketch:codex-event', event);
         });
-      });
+        desktop.once('before-quit', () => { subscribe(); void codex.disconnect(); });
+        const prefix = 'frogsketch:codex-';
+        for (const action of ['connect', 'send', 'stop', 'disconnect']) ipcMain.removeHandler(prefix + action);
+        ipcMain.handle(prefix + 'connect', () => codex.connect());
+        ipcMain.handle(prefix + 'send', (_event, request: CodexRequest) => codex.send(request));
+        ipcMain.handle(prefix + 'stop', () => codex.stop());
+        ipcMain.handle(prefix + 'disconnect', () => codex.disconnect());
+      }, { bundle, command });
       const toggle = page.getByRole('button', { name: 'Codex', exact: true });
-      await toggle.click();
+      await page.setViewportSize({ width: 800, height: 550 });
+      await toggle.focus();
+      await page.keyboard.press('Enter');
       const panel = page.getByRole('complementary', { name: 'Codex', exact: true });
-      await panel.getByRole('button', { name: 'Connect', exact: true }).click();
+      const close = panel.getByRole('button', { name: 'Close Codex', exact: true });
+      await close.waitFor();
+      const isFocused = (locator: typeof close) =>
+        locator.evaluate(element => document.activeElement === element);
+      assert.equal(await isFocused(close), true, 'Keyboard opening should move focus into Codex');
+      await page.keyboard.press('Escape');
+      await panel.waitFor({ state: 'hidden' });
+      assert.equal(await isFocused(toggle), true, 'Escape should restore focus to the Codex button');
+      await toggle.click();
+      const connect = panel.getByRole('button', { name: 'Connect', exact: true });
+      const composer = panel.getByLabel('Message Codex');
+      const send = panel.getByRole('button', { name: 'Send', exact: true });
+      const status = panel.getByRole('status');
+      const proposal = panel.getByRole('region', { name: 'Drawing proposal' });
+      const submit = async (prompt: string) => {
+        await composer.fill(prompt);
+        await send.click();
+      };
+      await connect.click();
+      await composer.waitFor();
       assert.equal(await panel.getByLabel('Reasoning').inputValue(), 'low');
+      assert.equal(await isFocused(composer), true, 'Connecting should move focus to the composer');
+
+      await submit('Stop a turn');
+      await panel.getByText('Partial reply', { exact: true }).waitFor();
+      await panel.getByRole('button', { name: 'Stop', exact: true }).click();
+      await status.getByText('Codex response stopped.', { exact: true }).waitFor();
+      assert.equal(await panel.getByText('Ignore after stop', { exact: true }).count(), 0);
+      assert.equal(await proposal.count(), 0);
+
+      await submit('Fail a turn');
+      await status.getByText('Fixture turn failed.', { exact: true }).waitFor();
+      assert.equal(await proposal.count(), 0);
+
+      await submit('Previous');
+      await panel.getByText('First reply', { exact: true }).waitFor();
+      await submit('Current');
+      await panel.getByText('Current reply', { exact: true }).waitFor();
+      assert.equal(await panel.getByText('Old data', { exact: true }).count(), 0);
+
+      await submit('Close server');
+      await status.getByText('Codex disconnected.', { exact: true }).waitFor();
+      await connect.click();
+      await composer.waitFor();
+
       const ask = async () => {
-        await panel.getByLabel('Message Codex').fill('Add a review step');
-        await panel.getByRole('button', { name: 'Send', exact: true }).click();
-        await panel.getByRole('region', { name: 'Drawing proposal' }).waitFor();
+        await submit('Stage a review step');
+        await proposal.waitFor();
+        await page.waitForFunction(() =>
+          document.activeElement === document.querySelector('[aria-label="Drawing proposal"]'), null,
+          { timeout: 1000 }).catch(async () => {
+          const active = await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 300));
+          assert.fail('A new proposal should receive keyboard focus. Focus was on ' + active);
+        });
       };
       const addedShape = page.locator('[data-kind="rectangle"]');
       await ask();
@@ -60,6 +112,7 @@ test('reviewing a Codex proposal leaves the canvas unchanged until Accept and su
       await panel.getByText('The drawing has changed. Discard this proposal and ask again.').waitFor();
       assert.equal(await panel.getByRole('button', { name: 'Accept', exact: true }).isDisabled(), true);
       await panel.getByRole('button', { name: 'Discard', exact: true }).click();
+      assert.equal(await isFocused(composer), true, 'Discarding should return focus to the composer');
       assert.equal(await addedShape.count(), 0);
       await ask();
       await panel.getByRole('button', { name: 'Accept', exact: true }).click();
@@ -68,8 +121,11 @@ test('reviewing a Codex proposal leaves the canvas unchanged until Accept and su
       await page.getByRole('button', { name: 'Undo', exact: true }).click();
       assert.equal(await addedShape.count(), 0);
       assert.equal(await page.locator('[data-kind="text"]').count(), 0);
+      await panel.getByRole('button', { name: 'Disconnect', exact: true }).click();
+      await connect.waitFor();
       await panel.getByRole('button', { name: 'Close Codex', exact: true }).click();
       await panel.waitFor({ state: 'hidden' });
+      assert.equal(await isFocused(toggle), true, 'Closing with the mouse should return focus to the Codex button');
     } finally {
       await app.evaluate(({ app: desktop }) => desktop.exit(0)).catch(() => {});
       await app.close().catch(() => {});

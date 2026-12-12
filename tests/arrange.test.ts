@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { emptyScene, makeElement } from '../src/core/scene';
-import { alignElements, distributeElements, selectionSpacing } from '../src/renderer/editorActions';
+import { emptyScene, ExactSelection, makeElement } from '../src/core/scene';
+import { alignElements, distributeElements, flipElements, selectionSpacing } from '../src/renderer/editorActions';
 
 test('Align and distribute move groups and bound labels as units', () => {
   const scene = emptyScene();
@@ -59,4 +59,32 @@ test('spacing reports a common nonnegative gap per axis and keeps unequal gaps m
   assert.deepEqual(selectionSpacing(distributeElements(scene, selected, 'y', 0), selected), { x: 15, y: 0 });
   assert.equal(selectionSpacing(scene, new Set([scene.elements[0].id])), null);
   assert.equal(distributeElements(scene, selected, 'x', -1), scene);
+});
+
+test('individually selected group members align without moving unselected siblings', () => {
+  const scene = emptyScene();
+  const first = makeElement('rectangle', scene.mode, { x: 20, y: 20, width: 40, height: 40 }, { groupIds: ['group'] });
+  const second = makeElement('ellipse', scene.mode, { x: 100, y: 120, width: 40, height: 40 }, { groupIds: ['group'] });
+  const unselected = makeElement('diamond', scene.mode, { x: 200, y: 200, width: 40, height: 40 }, { groupIds: ['group'] });
+  scene.elements = [first, second, unselected];
+  const aligned = alignElements(scene, new ExactSelection([first.id, second.id]), 'left');
+  assert.equal(aligned.elements[1].x, first.x);
+  assert.strictEqual(aligned.elements[2], unselected);
+});
+
+test('flipping shapes reflects their arrow attachments without moving unselected endpoints', () => {
+  const scene = emptyScene();
+  const shape = makeElement('rectangle', scene.mode, { x: 20, y: 20, width: 40, height: 40 });
+  const companion = makeElement('diamond', scene.mode, { x: 100, y: 120, width: 60, height: 40 });
+  const arrow = makeElement('arrow', scene.mode, { x: 65, y: 40, width: 115, height: 35 }, {
+    points: [{ x: 0, y: 0 }, { x: 115, y: 35 }],
+    startBinding: { elementId: shape.id },
+  });
+  scene.elements = [shape, companion, arrow];
+  const flipped = flipElements(scene, new Set([shape.id, companion.id]), 'x');
+  const connector = flipped.elements[2];
+  const endpoints = connector.points!.map(point => ({ x: connector.x + point.x, y: connector.y + point.y }));
+  assert.deepEqual(endpoints[0], { x: 115, y: 40 });
+  assert.deepEqual(endpoints.at(-1), { x: 180, y: 75 });
+  assert.equal(connector.startBinding?.elementId, flipped.elements[0].id);
 });

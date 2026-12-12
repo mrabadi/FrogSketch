@@ -1,13 +1,23 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { _electron as electron } from 'playwright';
+import { decodeDrawing, encodeDrawing } from '../src/core/formats';
+import { emptyScene, makeElement } from '../src/core/scene';
+import { DrawingStore } from '../src/desktop/files';
 
-async function launchEditor() {
+function drawingData(kind: 'rectangle' | 'diamond') {
+  const scene = emptyScene();
+  scene.elements = [makeElement(kind, scene.mode, { x: 320, y: 190, width: 110, height: 90 })];
+  return encodeDrawing(scene, 'rbbt');
+}
+
+async function launchEditor(prepare?: (userData: string) => Promise<void>) {
   const userData = await mkdtemp(path.join(tmpdir(), 'frogsketch-editor-'));
   try {
+    await prepare?.(userData);
     const app = await electron.launch({
       args: [`--user-data-dir=${userData}`, process.env.FROGSKETCH_E2E_APP ?? '.'],
       timeout: 12000,
@@ -39,6 +49,76 @@ test('a clean profile opens a FrogSketch canvas in Professional mode', async () 
     assert.match(await page.title(), /FrogSketch/);
     assert.equal(await page.getByLabel('Drawing mode', { exact: true }).inputValue(), 'professional');
     await page.getByLabel('Drawing canvas', { exact: true }).waitFor({ state: 'visible' });
+  } finally {
+    await editor.close();
+  }
+});
+
+test('saving after a failed startup restore leaves the unreadable drawing intact', async () => {
+  const damaged = 'a corrupted drawing with no usable recovery';
+  const editor = await launchEditor(async userData => {
+    await new DrawingStore(userData).saveDrawing(path.join(userData, 'Unreadable.rbbt'), new TextEncoder().encode(damaged));
+  });
+  try {
+    const { app, page, userData } = editor;
+    await page.getByText(/Could not restore the last drawing/).waitFor();
+    const target = path.join(userData, 'New drawing.rbbt');
+    await app.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+    }, target);
+    const canvas = (await page.getByLabel('Drawing canvas', { exact: true }).boundingBox())!;
+    await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
+    await page.mouse.click(canvas.x + 265, canvas.y + 210);
+    await page.keyboard.press('Control+s');
+    await page.getByText(/^Saved /).waitFor();
+    assert.equal(await readFile(path.join(userData, 'Unreadable.rbbt'), 'utf8'), damaged);
+    assert.equal(JSON.parse(await readFile(target, 'utf8')).scene.elements[0].kind, 'rectangle');
+  } finally {
+    await editor.close();
+  }
+});
+
+test('discarding edits closes a drawing whose source was moved out of the way', async () => {
+  const editor = await launchEditor(async userData => {
+    await new DrawingStore(userData).saveDrawing(path.join(userData, 'Moved.rbbt'), new TextEncoder().encode(drawingData('rectangle')));
+  });
+  try {
+    const { app, page, userData } = editor;
+    await page.locator('[data-kind="rectangle"]').waitFor();
+    await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }); });
+    const canvas = (await page.getByLabel('Drawing canvas', { exact: true }).boundingBox())!;
+    await page.getByRole('button', { name: 'Diamond', exact: true }).click();
+    await page.mouse.click(canvas.x + 580, canvas.y + 260);
+    await page.getByLabel('Unsaved changes', { exact: true }).waitFor();
+    await rm(path.join(userData, 'Moved.rbbt'));
+    const closed = app.waitForEvent('close', { timeout: 4000 });
+    await page.getByRole('button', { name: 'File', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Quit', exact: true }).click();
+    await closed.catch(async () => assert.fail(await page.getByRole('status').innerText()));
+    const store = new DrawingStore(userData);
+    await store.initialize();
+    assert.equal(await store.loadRecovery(), null);
+  } finally {
+    await editor.close();
+  }
+});
+
+test('desktop file requests received together open in order', async () => {
+  const editor = await launchEditor();
+  try {
+    const { app, page, userData } = editor;
+    const first = path.join(userData, 'First.rbbt');
+    const second = path.join(userData, 'Second.rbbt');
+    await writeFile(first, drawingData('rectangle'));
+    await writeFile(second, drawingData('diamond'));
+    await app.evaluate(({ app: desktop }, { userData, first, second }) => {
+      desktop.emit('second-instance', {}, [first, second], userData);
+    }, { userData, first, second });
+    await page.getByText('Opened Second.rbbt', { exact: true }).waitFor().catch(async () =>
+      assert.fail(await page.getByRole('status').innerText()));
+    await page.locator('[data-kind="diamond"]').waitFor();
+    const recentNames = await page.evaluate(async () => (await window.frogSketch!.listRecents()).map(file => file.name));
+    assert.deepEqual(recentNames, ['Second.rbbt', 'First.rbbt']);
   } finally {
     await editor.close();
   }
@@ -102,6 +182,34 @@ test('File saves editable FrogSketch data and New Canvas clears the active drawi
   }
 });
 
+test('a failed Save keeps the drawing editable and dirty until a retry succeeds', async () => {
+  const editor = await launchEditor();
+  try {
+    const { app, page, userData } = editor;
+    await app.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+    }, path.join(userData, 'Missing folder', 'Diagram.rbbt'));
+    const canvas = (await page.getByLabel('Drawing canvas', { exact: true }).boundingBox())!;
+    await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
+    await page.mouse.click(canvas.x + 265, canvas.y + 210);
+    await page.keyboard.press('Control+s');
+    await page.getByText(/^Could not save the drawing/).waitFor();
+    await page.getByLabel('Unsaved changes', { exact: true }).waitFor();
+    await page.locator('[data-kind="rectangle"]').waitFor();
+
+    const target = path.join(userData, 'Retry.rbbt');
+    await app.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+    }, target);
+    await page.keyboard.press('Control+s');
+    await page.getByText('Saved Retry.rbbt', { exact: true }).waitFor();
+    await page.getByLabel('Unsaved changes', { exact: true }).waitFor({ state: 'detached' });
+    assert.equal((await decodeDrawing(await readFile(target), 'Retry.rbbt')).elements[0].kind, 'rectangle');
+  } finally {
+    await editor.close();
+  }
+});
+
 test('Export previews selected artwork and writes a cropped PNG using the visible settings', async () => {
   const editor = await launchEditor();
   try {
@@ -128,6 +236,85 @@ test('Export previews selected artwork and writes a cropped PNG using the visibl
     assert.equal(written.subarray(1, 4).toString(), 'PNG');
     assert.ok(written.readUInt32BE(16) >= 280 && written.readUInt32BE(20) >= 192,
       'PNG must include the shape, 10px padding on each side, and 2× scale. Preview was ' + dimensions);
+  } finally {
+    await editor.close();
+  }
+});
+
+test('SVG export uses the scaled dimensions displayed in its preview', async () => {
+  const editor = await launchEditor();
+  try {
+    const { app, page, userData } = editor;
+    const target = path.join(userData, 'scaled.svg');
+    await app.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+    }, target);
+    const canvas = (await page.getByLabel('Drawing canvas', { exact: true }).boundingBox())!;
+    await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
+    await page.mouse.click(canvas.x + 265, canvas.y + 210);
+    await page.getByRole('button', { name: 'Export', exact: true }).click();
+    const preview = page.getByRole('dialog', { name: 'Export drawing' });
+    await preview.getByLabel('Scale', { exact: true }).selectOption('2');
+    await preview.getByText('244 × 156 px', { exact: true }).waitFor();
+    await preview.getByRole('button', { name: 'SVG', exact: true }).click();
+    await page.getByText('Exported scaled.svg', { exact: true }).waitFor();
+    const svg = await readFile(target, 'utf8');
+    assert.match(svg, /^<svg[^>]* width="244" height="156"/);
+  } finally {
+    await editor.close();
+  }
+});
+
+test('editable PNG and SVG exports reopen with Unicode artwork and preserve painted pixels', async () => {
+  const label = 'Olá 蛙';
+  const editor = await launchEditor(async userData => {
+    const scene = emptyScene('sketch');
+    const pen = makeElement('freedraw', scene.mode, { x: 370, y: 280, width: 100, height: 0 }, {
+      points: [{ x: 0, y: 0 }, { x: 50, y: 0 }, { x: 100, y: 0 }], pressures: [1, 1, 1],
+    });
+    pen.style.strokeWidth = 20;
+    const text = makeElement('text', scene.mode, { x: 375, y: 340, width: 110, height: 35 }, { text: label });
+    scene.elements = [pen, text];
+    await new DrawingStore(userData).saveDrawing(path.join(userData, 'Artwork.rbbt'), new TextEncoder().encode(encodeDrawing(scene, 'rbbt')));
+  });
+  try {
+    const { app, page, userData } = editor;
+    const reopened = page.locator('[data-kind="text"]').getByText(label, { exact: true });
+    await reopened.waitFor();
+    for (const format of ['png', 'svg']) {
+      const filename = 'Embedded.' + format;
+      const target = path.join(userData, filename);
+      await app.evaluate(({ dialog }, filePath) => {
+        dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] });
+      }, target);
+      await page.getByRole('button', { name: 'Export', exact: true }).click();
+      const preview = page.getByRole('dialog', { name: 'Export drawing' });
+      await preview.getByRole('checkbox', { name: 'Embed editable scene in PNG and SVG' }).check();
+      await preview.getByRole('button', { name: format.toUpperCase(), exact: true }).click();
+      await page.getByText('Exported ' + filename, { exact: true }).waitFor();
+      const contents = await readFile(target);
+      if (format === 'png') {
+        const painted = await page.evaluate(async data => {
+          const image = await createImageBitmap(new Blob([Uint8Array.from(data)], { type: 'image/png' }));
+          const context = new OffscreenCanvas(image.width, image.height).getContext('2d')!;
+          context.drawImage(image, 0, 0);
+          return {
+            edge: context.getImageData(50, 2, 1, 1).data[3],
+            bottom: context.getImageData(50, 26, 1, 1).data[3],
+            background: context.getImageData(50, 35, 1, 1).data[3],
+          };
+        }, [...contents]);
+        assert.deepEqual(painted, { edge: 255, bottom: 255, background: 0 });
+      }
+      const decoded = await decodeDrawing(contents, filename);
+      assert.equal(decoded.elements.find(element => element.kind === 'text')?.text, label);
+      await page.getByRole('button', { name: 'File', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Open…', exact: true }).click();
+      await page.getByText('Opened ' + filename, { exact: true }).waitFor();
+      await reopened.waitFor();
+      assert.equal(await page.getByLabel('Drawing mode', { exact: true }).inputValue(), 'sketch');
+    }
   } finally {
     await editor.close();
   }

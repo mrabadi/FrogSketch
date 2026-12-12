@@ -166,7 +166,7 @@ async function openDrawing(
 async function saveDrawing(request: Parameters<DesktopBridge['saveDrawing']>[0]): ReturnType<DesktopBridge['saveDrawing']> {
   const data = bytes(request?.data);
   const active = files.activeFile;
-  if (active && !request.saveAs && drawingExtensions.includes(extensionOf(active.name))) {
+  if (active && active.id === request.fileId && !request.saveAs && drawingExtensions.includes(extensionOf(active.name))) {
     const saved = await files.saveDrawing(active.path, data);
     titleFromFile();
     return saved;
@@ -272,9 +272,9 @@ function registerServices(): void {
     return { name: path.basename(filename), path: filename };
   });
   handle('recent', () => files.listRecents());
-  handle('save-recovery', (record: Parameters<DesktopBridge['saveRecovery']>[0]) => {
+  handle('save-recovery', (record: Parameters<DesktopBridge['saveRecovery']>[0], fileId: string | null) => {
     if (record && typeof record.dirty !== 'boolean') throw new Error('Invalid recovery entry.');
-    return files.saveRecovery(record === null ? null : { data: bytes(record?.data), dirty: record.dirty });
+    return files.saveRecovery(record === null ? null : { data: bytes(record?.data), dirty: record.dirty }, fileId);
   });
   handle('load-recovery', () => files.loadRecovery());
   handle('pick-image', pickImage);

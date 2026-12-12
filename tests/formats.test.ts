@@ -77,7 +77,7 @@ test('Legacy raw editable PNG metadata preserves Unicode text', async () => {
 
 test('Legacy compressed SVG metadata and locally embedded drawing metadata stay editable', async () => {
   const compressed = deflateSync(JSON.stringify(fullScene)).toString('latin1');
-  const envelope = Buffer.from(JSON.stringify({ encoding: 'bstring', compressed: true, encoded: compressed })).toString('base64');
+  const envelope = Buffer.from(JSON.stringify({ version: '1', encoding: 'bstring', compressed: true, encoded: compressed }), 'latin1').toString('base64');
   const fixture = `<svg><!-- payload-type:application/vnd.excalidraw+json --><!-- payload-version:2 --><!-- payload-start -->${envelope}<!-- payload-end --></svg>`;
   const input = new TextEncoder().encode(fixture);
   const scene = await files.decodeDrawing(input, 'legacy.svg');
@@ -86,4 +86,24 @@ test('Legacy compressed SVG metadata and locally embedded drawing metadata stay 
   const restored = await files.decodeDrawing(output, 'frog.svg');
   assert.equal(restored.elements[0].id, 'box');
   assert.equal(restored.elements[1].text, 'Olá Frog');
+});
+
+test('SVG exports use the same byte-string metadata that Excalidraw Local reads', async () => {
+  const encoder = new TextEncoder();
+  const input = await files.decodeDrawing(encoder.encode(JSON.stringify(fullScene)), 'import.excalidraw');
+  const metadata = files.legacySvgMetadata(input);
+  const base64 = /<!-- payload-start -->(.+?)<!-- payload-end -->/.exec(metadata)?.[1];
+  assert.ok(base64);
+  const envelope = JSON.parse(atob(base64));
+  const bytes = Buffer.from(envelope.encoded, 'latin1');
+  assert.equal(JSON.parse(bytes.toString('utf8')).elements[1].text, 'Olá Frog');
+});
+
+test('SVG exports from earlier FrogSketch builds still restore Unicode', async () => {
+  const encoder = new TextEncoder();
+  const payload = JSON.stringify({ ...fullScene, source: 'FrogSketch' });
+  const encoded = Buffer.from(payload, 'utf8').toString('latin1');
+  const envelope = Buffer.from(JSON.stringify({ version: '1', encoding: 'bstring', compressed: false, encoded }), 'utf8').toString('base64');
+  const svg = `<svg><!-- payload-type:application/vnd.excalidraw+json --><!-- payload-version:2 --><!-- payload-start -->${envelope}<!-- payload-end --></svg>`;
+  assert.equal((await files.decodeDrawing(encoder.encode(svg), 'old.svg')).elements[1].text, 'Olá Frog');
 });

@@ -363,6 +363,15 @@ async function decodePayload(payload: string, rawPayload?: Uint8Array): Promise<
   return data.compressed ? decompress(bytes) : new TextDecoder().decode(bytes);
 }
 
+function decodeSvgPayload(binary: string): Promise<string> {
+  const envelope = record(JSON.parse(binary));
+  const bytes = binaryBytes(binary);
+  // Older FrogSketch SVGs UTF-8-encoded the outer envelope as well as the scene.
+  const originalFrogSketch = envelope.version === '1' && envelope.compressed === false &&
+    typeof envelope.encoded === 'string' && /"source"\s*:\s*"FrogSketch"/.test(envelope.encoded);
+  return originalFrogSketch ? decodePayload(new TextDecoder().decode(bytes)) : decodePayload(binary, bytes);
+}
+
 const pngSignature = [137, 80, 78, 71, 13, 10, 26, 10];
 const sceneMime = 'application/vnd.excalidraw+json';
 
@@ -393,7 +402,7 @@ async function extractDrawing(bytes: Uint8Array, filename: string): Promise<stri
       /<!--\s*payload-start\s*-->\s*([a-z\d+/=\s]+?)\s*<!--\s*payload-end\s*-->/i.exec(source)?.[1];
     if (!payload) throw new Error('This SVG has no editable drawing. Use Insert Image to place it on the canvas.');
     const binary = atob(payload.replace(/\s/g, ''));
-    return /payload-version:2\b/.test(source) ? decodePayload(new TextDecoder().decode(binaryBytes(binary))) :
+    return /payload-version:2\b/.test(source) ? decodeSvgPayload(binary) :
       new TextDecoder().decode(binaryBytes(binary));
   }
   return source;
@@ -402,9 +411,7 @@ async function extractDrawing(bytes: Uint8Array, filename: string): Promise<stri
 export function legacySvgMetadata(scene: Scene): string {
   const json = encodeDrawing(scene, 'excalidraw');
   const encoded = binaryString(new TextEncoder().encode(json));
-  const payload = btoa(binaryString(new TextEncoder().encode(JSON.stringify({
-    version: '1', encoding: 'bstring', compressed: false, encoded,
-  }))));
+  const payload = btoa(JSON.stringify({ version: '2', encoding: 'bstring', compressed: false, encoded }));
   return `<metadata><!-- payload-type:${sceneMime} --><!-- payload-version:2 --><!-- payload-start -->${payload}<!-- payload-end --></metadata>`;
 }
 

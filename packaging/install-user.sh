@@ -18,11 +18,12 @@ if [ "$source_dir" != "$app_dir" ]; then
     exit 1
   fi
 fi
-# Write the generated Exec line separately so metacharacters do not reach sed.
-launcher=$(printf '%s' "$app_dir/frogsketch" | sed 's/["$\\]/\\&/g; s/%/%%/g')
+# Quote for both the desktop string and Exec argument parsers. Keeping env as the
+# executable lets launchers resolve it before expanding escaped percent signs.
+launcher=$(printf '%s' "$app_dir/frogsketch" | sed 's/["$`\\]/\\&/g; s/%/%%/g; s/\\/\\\\/g')
 {
   sed '/^Exec=/d' "$app_dir/frogsketch.desktop"
-  printf 'Exec="%s" %%f\n' "$launcher"
+  printf 'Exec=env -- "%s" %%f\n' "$launcher"
 } > "$data_dir/applications/frogsketch.desktop"
 install -m 644 "$app_dir/frogsketch.xml" "$data_dir/mime/packages/frogsketch.xml"
 install -m 644 "$app_dir/icon.png" "$data_dir/icons/hicolor/512x512/apps/frogsketch.png"

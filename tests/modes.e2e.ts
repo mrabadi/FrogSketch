@@ -101,12 +101,15 @@ test('startup treats only a clean untitled default-background empty checkpoint a
       if (fixture.name) await store.saveDrawing(path.join(profile, fixture.name), data);
       await store.saveRecovery({ data, dirty: fixture.dirty });
       await useEditor(profile, async page => {
-        await page.waitForFunction(async sceneId => {
-          const saved = await window.frogSketch!.loadRecovery();
-          if (!saved) return false;
-          const json = new TextDecoder().decode(saved.data);
-          return !json.endsWith('\n') && JSON.parse(json).scene.id === sceneId;
-        }, scene.id);
+        if (fixture.name) await page.getByText(fixture.name, { exact: true }).waitFor();
+        else {
+          await page.waitForFunction(async sceneId => {
+            const saved = await window.frogSketch!.loadRecovery();
+            if (!saved) return false;
+            const json = new TextDecoder().decode(saved.data);
+            return !json.endsWith('\n') && JSON.parse(json).scene.id === sceneId;
+          }, scene.id);
+        }
         assert.equal(await mode(page).inputValue(), fixture.expected);
       });
     });

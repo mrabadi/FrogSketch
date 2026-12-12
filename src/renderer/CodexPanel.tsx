@@ -57,6 +57,22 @@ export function CodexPanel({
   const current = useRef<{ documentId: string; assistant: number } | null>(null);
   const nextMessage = useRef(0);
   const log = useRef<HTMLDivElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const review = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (!open || !closeButton.current) return;
+    const trigger = document.activeElement;
+    const panel = closeButton.current.closest('aside');
+    closeButton.current.focus();
+    return () => {
+      const focused = document.activeElement;
+      if (trigger instanceof HTMLElement && (focused === document.body || panel?.contains(focused))) {
+        trigger.focus();
+      }
+    };
+  }, [open]);
 
   useEffect(() => bridge?.subscribe(event => {
     if (event.type === 'state') {
@@ -96,6 +112,14 @@ export function CodexPanel({
   const ready = connection.status === 'connected';
   const available = ready && !busy && !proposal;
   const stale = proposal && (proposal.documentId !== documentId || proposal.revision !== revision);
+
+  useEffect(() => {
+    if (!open || !ready) return;
+    const focused = document.activeElement;
+    if (focused === document.body || (focused?.matches(':disabled') && closeButton.current?.closest('aside')?.contains(focused))) {
+      (proposal ? review : composer).current?.focus();
+    }
+  }, [open, ready, proposal]);
 
   async function connect() {
     if (!bridge) return;
@@ -184,10 +208,15 @@ export function CodexPanel({
 
   if (!open) return null;
   return (
-    <aside className="codex-panel" aria-label="Codex">
+    <aside className="codex-panel" aria-label="Codex" onKeyDown={event => {
+      if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+        event.preventDefault();
+        onDismiss();
+      }
+    }}>
       <div className="codex-panel-heading">
         <h2>Codex</h2>
-        <button type="button" className="codex-close" aria-label="Close Codex" title="Close Codex" onClick={onDismiss}>×</button>
+        <button ref={closeButton} type="button" className="codex-close" aria-label="Close Codex" title="Close Codex" onClick={onDismiss}>×</button>
       </div>
 
       {!ready ? (
@@ -254,7 +283,7 @@ export function CodexPanel({
             ))}
             {busy && <p className="codex-working">Codex is responding…</p>}
             {proposal && (
-              <section className="codex-proposal" aria-label="Drawing proposal">
+              <section ref={review} tabIndex={-1} className="codex-proposal" aria-label="Drawing proposal">
                 <h3>Proposed changes</h3>
                 <p>{proposal.summary}</p>
                 <ul>{proposal.operations.map((operation, index) => <li key={index}>{description(operation)}</li>)}</ul>
@@ -269,6 +298,7 @@ export function CodexPanel({
 
           <form className="codex-composer" onSubmit={event => void send(event)}>
             <textarea
+              ref={composer}
               aria-label="Message Codex" placeholder="Ask Codex…" rows={3} maxLength={16_000}
               value={draft} disabled={!!proposal} onChange={event => setDraft(event.target.value)} onKeyDown={onPromptKey}
             />

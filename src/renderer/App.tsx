@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
-import { boundsOf, centerOf, duplicateElements, makeElement, modeStyle, moveElements, routeBoundArrow, selectedElements } from '../core/scene';
+import { boundsOf, centerOf, duplicateElements, editableSelection, ExactSelection, makeElement, modeStyle, moveElements, routeBoundArrow, selectedElements } from '../core/scene';
 import type { Kind, Point, Scene, SceneElement, Style } from '../core/scene';
 import { decodeDrawing, decodeLibrary, encodeLibrary } from '../core/formats';
 import { decodeClipboardScene, encodeClipboardSelection } from '../core/clipboard';
@@ -18,8 +18,8 @@ import type { Command } from './EditorMenus';
 import { creationKind, Inspector, supportsStyle } from './Inspector';
 import { MermaidDialog } from './MermaidDialog';
 import { ConversionDialog, Dialog, ExportDialog } from './WorkDialogs';
-import { acceptsLabel, authoredText, autoSizeText, boundLabel, draftTextElement, positionLabel, startTextDraft, type TextDraft } from './editorText';
-import { alignElements, appendCopy, arrangeableObjectCount, distributeElements, flipElements, imageData, orderElements, resizeElements, rotateElements, selectionSpacing, textElement, withSelection, withoutElements } from './editorActions';
+import { acceptsLabel, authoredText, autoSizeText, boundLabel, draftTextElement, positionLabel, resizeWithBoundText, startTextDraft, type TextDraft } from './editorText';
+import { alignElements, appendCopy, arrangeableObjectCount, distributeElements, flipElements, imageData, orderElements, rotateElements, selectionSpacing, textElement, withSelection, withoutElements } from './editorActions';
 import { Icon, ToolDock, tools } from './tools';
 import type { Tool } from './tools';
 import { bytes, chooseAttachment, errorMessage, fileStem, saveDownload, useDrawingDocument } from './useDocument';
@@ -99,9 +99,10 @@ export default function App() {
   const [codexOpen, setCodexOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const searchTerm = query.trim().replace(/\s+/g, ' ').toLowerCase();
   const [link, setLink] = useState('');
   const workspace = useRef<HTMLElement>(null);
-  const copiedStyle = useRef<Style | null>(null);
+  const copiedStyle = useRef<{ style: Partial<Style>; cornerRadius?: number } | null>(null);
   const clipboard = useRef<ClipboardContents>({});
   const dragDepth = useRef(0);
   const [dragging, setDragging] = useState(false);
@@ -114,10 +115,14 @@ export default function App() {
     ? scene.elements.find(element => element.id === cropTarget.elementId && element.kind === 'image')
     : undefined;
   const selected = useMemo(() => selectedElements(scene, selection), [scene, selection]);
-  const selectedIds = useMemo(() => new Set(selected.map(element => element.id)), [selected]);
+  const selectedIds = useMemo(() => {
+    const ids = selected.map(element => element.id);
+    return selection instanceof ExactSelection ? new ExactSelection(ids) : new Set(ids);
+  }, [selected, selection]);
+  const editableSelected = useMemo(() => editableSelection(scene, selection), [scene, selection]);
   const activeStyleTool = textDraft ? 'text' : creationKind(tool);
   const targetStyle = newElementStyle(activeStyleTool);
-  const inspectorSelection = activeStyleTool || tool !== 'select' ? [] : selected;
+  const inspectorSelection = activeStyleTool || tool !== 'select' ? [] : editableSelected;
   const editable = !readOnly && drawing.loaded && !drawing.busy;
   const editedText = textDraft ? scene.elements.find(element => element.id === textDraft.id) : undefined;
   const textPreview = textDraft ? draftTextElement(scene, textDraft, editedText) : undefined;
@@ -150,6 +155,7 @@ export default function App() {
   }, [library]);
 
   function changeMode(value: string) {
+    if (!editable) return;
     drawing.setMode(value === 'sketch' ? 'sketch' : 'professional');
     setCreationPreferences(emptyCreationPreferences());
   }
@@ -202,6 +208,13 @@ export default function App() {
     setViewport({ x: width / 2 - point.x * zoom, y: height / 2 - point.y * zoom, zoom });
   }
 
+  function selectSearchResult(item: SceneElement) {
+    selectTool('select');
+    setSelection(new ExactSelection([item.containerId ?? item.id]));
+    centerAt({ x: item.x + item.width / 2, y: item.y + item.height / 2 });
+    workspace.current?.querySelector<SVGSVGElement>('.drawing-canvas')?.focus({ preventScroll: true });
+  }
+
   function viewportCenter() {
     const canvas = workspace.current?.querySelector('svg.drawing-canvas');
     return { x: ((canvas?.clientWidth ?? 900) / 2 - viewport.x) / viewport.zoom, y: ((canvas?.clientHeight ?? 650) / 2 - viewport.y) / viewport.zoom };
@@ -248,19 +261,27 @@ export default function App() {
       return;
     }
     if (!inspectorSelection.length) return;
+    applySelectionStyle(selection, change);
+  }
+
+  function applySelectionStyle(ids: ReadonlySet<string>, change: Partial<Style>, cornerRadius?: number) {
+    if (!editable) return;
+    const included = new Set(editableSelection(scene, ids).map(element => element.id));
     const properties = Object.keys(change) as (keyof Style)[];
     const rerouted = new Map<string, SceneElement>();
-    const next = withSelection(scene, selection, element => {
-      const hasSelectedContainer = !!element.containerId && selectedIds.has(element.containerId);
+    const next = withSelection(scene, ids, element => {
+      const hasSelectedContainer = !!element.containerId && included.has(element.containerId);
       const applicable = properties.filter(property => supportsStyle(element, property) &&
         (property !== 'stroke' || !hasSelectedContainer || element.textFollowsStroke === true) &&
         change[property] !== element.style[property]);
       const manualText = change.stroke !== undefined && !!element.containerId && !hasSelectedContainer && element.textFollowsStroke === true;
-      if (!applicable.length && !manualText) return element;
+      const changedRadius = element.kind === 'rectangle' && cornerRadius !== undefined && (element.cornerRadius ?? 0) !== cornerRadius;
+      if (!applicable.length && !manualText && !changedRadius) return element;
       const style = { ...element.style, ...Object.fromEntries(applicable.map(property => [property, change[property]])) };
       const update = {
         ...element, style,
         ...(manualText ? { textFollowsStroke: false } : {}),
+        ...(changedRadius ? { cornerRadius } : {}),
       };
       if (element.kind === 'arrow' && applicable.includes('arrowStyle') &&
           (element.style.arrowStyle === 'elbow' || update.style.arrowStyle === 'elbow')) {
@@ -271,7 +292,7 @@ export default function App() {
         rerouted.set(route.id, route);
         return route;
       }
-      if (element.kind === 'text' && element.text && (change.fontSize !== undefined || change.fontFamily !== undefined)) {
+      if (element.kind === 'text' && element.text && (applicable.includes('fontSize') || applicable.includes('fontFamily'))) {
         return autoSizeText(scene, update);
       }
       return update;
@@ -305,7 +326,7 @@ export default function App() {
 
   function applyDetail(change: Partial<SceneElement>) {
     const primary = selected.filter(element => !element.containerId || !selected.some(parent => parent.id === element.containerId));
-    if (!editable || primary.length !== 1) return;
+    if (!editable || primary.length !== 1 || !editableSelected.some(element => element.id === primary[0].id)) return;
     const original = primary[0];
     if (original.kind === 'rectangle' && change.cornerRadius !== undefined) {
       applyEdges(change.cornerRadius);
@@ -313,7 +334,7 @@ export default function App() {
     }
     let next = scene;
     if (change.x !== undefined || change.y !== undefined) next = moveElements(scene, selection, { x: (change.x ?? original.x) - original.x, y: (change.y ?? original.y) - original.y });
-    else if (change.width !== undefined || change.height !== undefined) next = resizeElements(scene, selection, original, { ...original, ...change });
+    else if (change.width !== undefined || change.height !== undefined) next = resizeWithBoundText(scene, selection, original, { ...original, ...change });
     else if (change.angle !== undefined) next = rotateElements(scene, selection, centerOf(original), change.angle - original.angle);
     else if (Object.entries(change).some(([key, value]) => original[key as keyof SceneElement] !== value)) {
       next = withSelection(scene, selection, element => element.id === original.id ? { ...element, ...change } : element);
@@ -352,7 +373,11 @@ export default function App() {
   }
 
   async function copyObjects(cut = false, ids = selectedIds) {
-    const contents = encodeClipboardSelection(scene, ids);
+    if (cut && !editable) return;
+    const elements = cut ? editableSelection(scene, ids) : undefined;
+    const contents = elements
+      ? encodeClipboardSelection({ ...scene, elements }, new Set(elements.map(element => element.id)))
+      : encodeClipboardSelection(scene, ids);
     if (!contents) return;
     try {
       await useClipboard(contents);
@@ -435,7 +460,9 @@ export default function App() {
 
   function deleteSelection(ids = selectedIds) {
     if (!editable || !ids.size) return;
-    drawing.commit(withoutElements(scene, ids));
+    const next = withoutElements(scene, ids);
+    if (next === scene) return;
+    drawing.commit(next);
     setSelection(emptySelection());
   }
 
@@ -463,6 +490,7 @@ export default function App() {
   }
 
   function editPoints(id: string) {
+    if (!editable || !editableSelection(scene, new Set([id])).some(element => element.id === id)) return;
     setSelection(new Set([id]));
     setTool('select');
     setPointEditor(previous => previous === id ? null : id);
@@ -625,7 +653,7 @@ export default function App() {
   }
 
   function arrange(ids = selectedIds): Command[] {
-    const amount = selectedElements(scene, ids).length;
+    const amount = editableSelection(scene, ids).length;
     const units = arrangeableObjectCount(scene, ids);
     return [
       { name: 'Bring to front', run: () => drawing.commit(orderElements(scene, ids, 'front')), disabled: !amount || !editable },
@@ -647,28 +675,48 @@ export default function App() {
 
   function objects(ids = selectedIds): Command[] {
     const current = selectedElements(scene, ids);
+    const modifiable = editableSelection(scene, ids);
     const included = new Set(current.map(item => item.id));
     const primary = current.filter(item => !(item.containerId && included.has(item.containerId)));
     const element = primary.length === 1 ? primary[0] : undefined;
-    const grouped = current.some(item => item.groupIds.length);
+    const grouped = modifiable.some(item => item.groupIds.length);
+    const locked = primary.every(item => item.locked);
     return [
       { name: 'Duplicate', keys: 'Ctrl+D', run: () => duplicate(ids), disabled: !current.length || !editable },
-      { name: 'Group', keys: 'Ctrl+G', disabled: current.length < 2 || !editable, run: () => {
+      { name: 'Group', keys: 'Ctrl+G', disabled: modifiable.length < 2 || !editable, run: () => {
         const groupId = crypto.randomUUID();
         drawing.commit(withSelection(scene, ids, item => ({ ...item, groupIds: [...item.groupIds, groupId] })));
       } },
       { name: 'Ungroup', keys: 'Ctrl+Shift+G', disabled: !grouped || !editable, run: () => drawing.commit(withSelection(scene, ids, item => ({ ...item, groupIds: item.groupIds.slice(0, -1) }))) },
-      { name: 'Arrange', children: arrange(ids), disabled: !current.length },
+      { name: 'Arrange', children: arrange(ids), disabled: !modifiable.length || !editable },
       { name: 'Attach label', disabled: !editable || !labelPair(ids), run: () => bindLabel(ids) },
       { name: 'Detach label', disabled: !editable || !current.some(canDetach), run: () => detachLabels(ids) },
       { name: 'Auto-size text', disabled: !current.some(item => item.kind === 'text' && !item.locked) || !editable,
         run: () => drawing.commit(withSelection(scene, ids, item => item.kind === 'text' ? autoSizeText(scene, item) : item)) },
-      { name: current.every(item => item.locked) ? 'Unlock' : 'Lock', disabled: !current.length || !editable, run: () => drawing.commit(withSelection(scene, ids, item => ({ ...item, locked: !current.every(item => item.locked) }))) },
-      { name: 'Copy style', disabled: !current.length, run: () => { copiedStyle.current = current[0].style; setStatus('Style copied'); } },
-      { name: 'Paste style', disabled: !current.length || !copiedStyle.current || !editable, run: () => drawing.commit(withSelection(scene, ids, item => ({ ...item, style: { ...copiedStyle.current! } }))) },
+      { name: locked ? 'Unlock' : 'Lock', disabled: !current.length || !editable, run: () => {
+        if (!locked && pointEditor && included.has(pointEditor)) setPointEditor(null);
+        drawing.commit(withSelection(scene, ids, item => ({ ...item, locked: !locked }), { allowLocked: true }));
+      } },
+      { name: 'Copy style', disabled: !primary.length, run: () => {
+        const source = primary[0];
+        copiedStyle.current = {
+          style: Object.fromEntries((Object.keys(source.style) as (keyof Style)[])
+            .filter(key => supportsStyle(source, key)).map(key => [key, source.style[key]])),
+          cornerRadius: source.kind === 'rectangle' ? source.cornerRadius ?? 0 : undefined,
+        };
+        setStatus('Style copied');
+      } },
+      { name: 'Paste style', disabled: !modifiable.length || !copiedStyle.current || !editable, run: () => {
+        const copied = copiedStyle.current;
+        if (copied) applySelectionStyle(ids, copied.style, copied.cornerRadius);
+      } },
       { name: 'Add to library', disabled: !current.some(item => item.kind !== 'image') || !editable, run: () => addToLibrary(ids) },
       ...linkedActions(element),
-      { name: 'Edit link', disabled: !element || !editable, run: () => { setSelection(new Set(ids)); setLink(element?.link ?? ''); setModal('link'); } },
+      { name: 'Edit link', disabled: !element || !modifiable.some(item => item.id === element.id) || !editable, run: () => {
+        setSelection(ids instanceof ExactSelection ? new ExactSelection(ids) : new Set(ids));
+        setLink(element?.link ?? '');
+        setModal('link');
+      } },
       { name: 'Copy element link', disabled: !element, run: () => { void useClipboard({ text: elementLink(element?.id ?? '') }).then(() => setStatus('Element link copied')).catch(error => setStatus(errorMessage(error))); } },
       { name: 'Crop image', disabled: element?.kind !== 'image' || !!element.locked || !editable,
         run: () => { if (element) openCrop(element); } },
@@ -693,7 +741,7 @@ export default function App() {
     { name: 'Undo', keys: 'Ctrl+Z', run: drawing.undo, disabled: !drawing.history.past.length || !editable },
     { name: 'Redo', keys: 'Ctrl+Shift+Z', run: drawing.redo, disabled: !drawing.history.future.length || !editable },
     null,
-    { name: 'Cut', keys: 'Ctrl+X', run: () => void copyObjects(true), disabled: !selected.length || !editable },
+    { name: 'Cut', keys: 'Ctrl+X', run: () => void copyObjects(true), disabled: !editableSelected.length || !editable },
     { name: 'Copy', keys: 'Ctrl+C', run: () => void copyObjects(), disabled: !selected.length },
     { name: 'Paste', keys: 'Ctrl+V', run: () => void paste(), disabled: !editable },
     { name: 'Copy image', keys: 'Ctrl+Shift+C', run: () => void copyGraphic('png'), disabled: !artwork },
@@ -701,7 +749,7 @@ export default function App() {
     null,
     { name: 'Select all', keys: 'Ctrl+A', run: () => setSelection(new Set(scene.elements.filter(item => !item.locked).map(item => item.id))), disabled: !artwork },
     { name: 'Edit selection', children: objects(), disabled: !selected.length },
-    { name: 'Delete', keys: 'Delete', run: () => deleteSelection(), disabled: !selected.length || !editable },
+    { name: 'Delete', keys: 'Delete', run: () => deleteSelection(), disabled: !editableSelected.length || !editable },
     { name: 'Clear canvas…', run: () => setModal('clear'), disabled: !artwork || !editable },
   ];
 
@@ -722,11 +770,11 @@ export default function App() {
   ];
 
   const settingsCommands: (Command | null)[] = [
-    { name: 'Professional', checked: scene.mode === 'professional', run: () => changeMode('professional') },
-    { name: 'Sketch', checked: scene.mode === 'sketch', run: () => changeMode('sketch') },
+    { name: 'Professional', checked: scene.mode === 'professional', run: () => changeMode('professional'), disabled: !editable },
+    { name: 'Sketch', checked: scene.mode === 'sketch', run: () => changeMode('sketch'), disabled: !editable },
     null,
     { name: 'Convert drawing style…', run: () => setModal('convert'), disabled: !artwork || !editable },
-    { name: 'Canvas background', run: () => { setSelection(emptySelection()); setTool('select'); setCanvasStyle(true); } },
+    { name: 'Canvas background', run: () => { setSelection(emptySelection()); setTool('select'); setCanvasStyle(true); }, disabled: !editable },
     { name: 'Dark appearance', checked: dark, run: toggleTheme },
     { name: 'Keyboard shortcuts', run: help },
   ];
@@ -877,20 +925,21 @@ export default function App() {
   }
 
   const contextIds = context?.id ? (selectedIds.has(context.id) ? selectedIds : new Set([context.id])) : emptySelection();
+  const editableContext = editable && editableSelection(scene, contextIds).length > 0;
   const contextCommands: (Command | null)[] = contextIds.size ? [
-    { name: 'Cut', run: () => void copyObjects(true, contextIds), disabled: !editable },
+    { name: 'Cut', run: () => void copyObjects(true, contextIds), disabled: !editableContext },
     { name: 'Copy', run: () => void copyObjects(false, contextIds) },
     { name: 'Copy image', run: () => void copyGraphic('png', contextIds) },
     { name: 'Copy SVG', run: () => void copyGraphic('svg', contextIds) },
     ...linkedActions(scene.elements.find(item => item.id === context?.id)),
     ...(scene.elements.some(element => element.id === context?.id && (element.kind === 'line' || element.kind === 'arrow')) ? [{
-      name: pointEditor === context?.id ? 'Finish editing points' : 'Edit line points', run: () => editPoints(context!.id!), disabled: !editable,
+      name: pointEditor === context?.id ? 'Finish editing points' : 'Edit line points', run: () => editPoints(context!.id!), disabled: !editableContext,
     }] : []),
     { name: 'Copy text', run: () => void useClipboard({ text: selectedElements(scene, contextIds).map(item => item.text ?? '').filter(Boolean).join('\n') }).then(() => setStatus('Text copied')).catch(error => setStatus(errorMessage(error))) },
     { name: 'Paste here', run: () => void paste(context?.point), disabled: !editable },
     null,
     { name: 'Edit selection', children: objects(contextIds) },
-    { name: 'Delete', run: () => deleteSelection(contextIds), disabled: !editable },
+    { name: 'Delete', run: () => deleteSelection(contextIds), disabled: !editableContext },
   ] : [
     { name: 'Paste here', run: () => void paste(context?.point), disabled: !editable },
     { name: 'Copy image', run: () => void copyGraphic('png', contextIds), disabled: !artwork },
@@ -916,7 +965,7 @@ export default function App() {
         <div className="header-divider title-divider" />
         <span className="document-label" title={drawing.file?.path ?? title}>{title}{drawing.dirty && <i title="Unsaved changes" aria-label="Unsaved changes" />}</span>
         <div className="topbar-space" />
-        <select aria-label="Drawing mode" value={scene.mode} onChange={event => changeMode(event.target.value)}>
+        <select aria-label="Drawing mode" value={scene.mode} disabled={!editable} onChange={event => changeMode(event.target.value)}>
           <option value="professional">Professional</option>
           <option value="sketch">Sketch</option>
         </select>
@@ -984,8 +1033,12 @@ export default function App() {
           {searchOpen && <aside className="search-panel panel" aria-label="Search drawing">
             <div className="panel-title"><h2>Find in drawing</h2><button className="icon-button" type="button" aria-label="Close search" onClick={() => setSearchOpen(false)}><Icon name="x" /></button></div>
             <input type="search" autoFocus aria-label="Find text" value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') setSearchOpen(false); }} />
-            {query.trim() && <div className="search-results">
-              {scene.elements.filter(item => (item.text ?? item.name ?? '').toLowerCase().includes(query.trim().toLowerCase())).map(item => <button type="button" key={item.id} onClick={() => { setSelection(new Set([item.id])); centerAt({ x: item.x + item.width / 2, y: item.y + item.height / 2 }); }}>{item.text ?? item.name}</button>)}
+            {searchTerm && <div className="search-results">
+              {scene.elements.map(item => {
+                const label = authoredText(item) || item.name || '';
+                const matches = label.replace(/\s+/g, ' ').toLowerCase().includes(searchTerm);
+                return matches ? <button type="button" key={item.id} onClick={() => selectSearchResult(item)}>{label}</button> : null;
+              })}
             </div>}
           </aside>}
           {textDraft && textPreview && <textarea

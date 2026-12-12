@@ -123,27 +123,28 @@ export class DrawingStore {
     });
   }
 
-  saveRecovery(recovery: { data: Uint8Array; dirty: boolean } | null): Promise<void> {
-    return this.#ordered(() => this.#commit({
-      ...this.#state,
-      recovery: recovery ? { base64: Buffer.from(recovery.data).toString('base64'), dirty: recovery.dirty } : undefined,
-    }));
+  saveRecovery(recovery: { data: Uint8Array; dirty: boolean } | null, fileId?: string | null): Promise<void> {
+    return this.#ordered(async () => {
+      if (fileId !== undefined && fileId !== (this.activeFile?.id ?? null)) return;
+      await this.#commit({
+        ...this.#state,
+        recovery: recovery ? { base64: Buffer.from(recovery.data).toString('base64'), dirty: recovery.dirty } : undefined,
+      });
+    });
   }
 
   async loadRecovery(): Promise<RecoveredDrawing | null> {
     await this.#writes;
     const file = this.activeFile;
     const recovery = this.#state.recovery;
-    if (recovery) {
-      return { data: Uint8Array.from(Buffer.from(recovery.base64, 'base64')), dirty: recovery.dirty, file };
+    if (file && !recovery?.dirty) {
+      try {
+        return { data: new Uint8Array(await readFile(file.path)), filename: file.name, dirty: false, file };
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
     }
-    if (!file) return null;
-    try {
-      return { data: new Uint8Array(await readFile(file.path)), dirty: false, file };
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      return null;
-    }
+    return recovery ? { data: Uint8Array.from(Buffer.from(recovery.base64, 'base64')), filename: 'recovery.rbbt', dirty: recovery.dirty, file } : null;
   }
 
   saveDrawing(filename: string, data: Uint8Array): Promise<DrawingFile> {

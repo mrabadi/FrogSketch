@@ -1,19 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent, WheelEvent } from 'react';
-import { boundsOf, centerOf, connectorOutward, connectorPorts, elbowPoints, findConnectorAnchor, hitTest, isClosedLine, makeElement, moveConnectorEnds, moveElements, rotated, routeBoundArrow, selectedElements } from '../core/scene';
+import { boundsOf, centerOf, connectorOutward, connectorPorts, elbowPoints, ExactSelection, findConnectorAnchor, hitTest, isClosedLine, makeElement, moveConnectorEnds, moveElements, rotated, routeBoundArrow, selectedElements } from '../core/scene';
 import type { Bounds, ConnectorAnchor, Point, Scene, SceneElement, Style } from '../core/scene';
 import { isPinnedElbowSegment, removeElbowWaypoints, simplifyElbowPath } from '../core/connectorRouting';
 import { elbowSnapPixels, snapElbowEndpoint, snapElbowMovement } from '../core/elbowSnapping';
 import { matchSpacingGaps, type GapGuide } from '../core/gapSnap';
 import { SceneArtwork } from './Diagram';
-import { acceptsLabel } from './editorText';
-import { arrangementBounds, resizeElements, rotateElements, withoutElements } from './editorActions';
-import { positionLabel } from './editorText';
+import { acceptsLabel, positionLabel, resizeWithBoundText } from './editorText';
+import { arrangementBounds, rotateElements, withoutElements } from './editorActions';
 import type { Tool } from './tools';
 
 export type Viewport = { x: number; y: number; zoom: number };
 export const initialViewport: Viewport = { x: 0, y: 0, zoom: 1 };
 export const limitZoom = (value: number) => Math.min(4, Math.max(0.15, value));
+const gridStep = 20;
 const elbowHandleRadius = 5;
 const elbowHandleMinimumLength = 12;
 
@@ -26,7 +26,7 @@ type Gesture =
   | { type: 'point'; index: number; start: Point; element: SceneElement; inserted?: boolean }
   | { type: 'elbow-segment'; index: number; start: Point; element: SceneElement }
   | { type: 'text'; start: Point }
-  | { type: 'erase'; ids: Set<string> };
+  | { type: 'erase'; previous: Point; ids: Set<string> };
 
 type Props = {
   scene: Scene;
@@ -172,7 +172,8 @@ function AnchorHint({ anchor, zoom }: { anchor: ConnectorAnchor; zoom: number })
 function selectionAt(scene: Scene, element: SceneElement, single: boolean) {
   const group = element.groupIds.at(-1);
   if (!group || single) {
-    return new Set([element.id, ...scene.elements.filter(candidate => candidate.containerId === element.id).map(candidate => candidate.id)]);
+    const ids = [element.id, ...scene.elements.filter(candidate => candidate.containerId === element.id).map(candidate => candidate.id)];
+    return single && group ? new ExactSelection(ids) : new Set(ids);
   }
   return new Set(scene.elements.filter(candidate => candidate.groupIds.includes(group) && !candidate.locked).map(candidate => candidate.id));
 }
@@ -199,7 +200,7 @@ export function Canvas({ scene, tool, temporaryPan, selection, onSelect, onCommi
   const selected = selectedElements(shown, selection);
   const selectedArrow = selected.find(element => element.kind === 'arrow' && element.style.arrowStyle === 'elbow' &&
     !element.locked && element.points && element.points.length >= 2);
-  const editingLine = shown.elements.find(element => element.id === pointEditor && element.points?.length) ??
+  const editingLine = shown.elements.find(element => element.id === pointEditor && !element.locked && element.points?.length) ??
     (tool === 'select' && selectedArrow && selected.every(element => element.id === selectedArrow.id || element.containerId === selectedArrow.id)
       ? selectedArrow : undefined);
   const editingElbow = editingLine?.kind === 'arrow' && editingLine.style.arrowStyle === 'elbow';
@@ -233,11 +234,29 @@ export function Canvas({ scene, tool, temporaryPan, selection, onSelect, onCommi
   }
 
   function snapped(value: Point): Point {
-    return snap ? { x: Math.round(value.x / 20) * 20, y: Math.round(value.y / 20) * 20 } : value;
+    return snap ? {
+      x: Math.round(value.x / gridStep) * gridStep,
+      y: Math.round(value.y / gridStep) * gridStep,
+    } : value;
   }
 
   function findElement(value: Point, includeLocked = false) {
     return hitTest(scene, value, 6 / viewport.zoom, includeLocked);
+  }
+
+  function eraseThrough(active: Extract<Gesture, { type: 'erase' }>, current: Point): boolean {
+    const { previous, ids } = active;
+    const dx = current.x - previous.x;
+    const dy = current.y - previous.y;
+    const steps = Math.ceil(Math.hypot(dx, dy) * viewport.zoom / 6);
+    const count = ids.size;
+    for (let step = 1; step <= steps; step++) {
+      const progress = step / steps;
+      const hit = findElement({ x: previous.x + dx * progress, y: previous.y + dy * progress });
+      if (hit) ids.add(hit.id);
+    }
+    active.previous = current;
+    return ids.size !== count;
   }
 
   function creationStyle(kind: Tool): Style {
@@ -348,7 +367,7 @@ export function Canvas({ scene, tool, temporaryPan, selection, onSelect, onCommi
       if (width / height > aspect) height = width / aspect;
       else width = height * aspect;
     }
-    return resizeElements(active.scene, active.ids, box, { x: west ? opposite.x - width : opposite.x, y: north ? opposite.y - height : opposite.y, width, height });
+    return resizeWithBoundText(active.scene, active.ids, box, { x: west ? opposite.x - width : opposite.x, y: north ? opposite.y - height : opposite.y, width, height });
   }
 
   function movement(active: Extract<Gesture, { type: 'move' }>, at: Point): { delta: Point; guides: GapGuide[] } {
@@ -566,22 +585,32 @@ export function Canvas({ scene, tool, temporaryPan, selection, onSelect, onCommi
       }
       const element = findElement(start);
       if (element && !element.locked) {
-        const ids = selectionAt(scene, element, event.ctrlKey || event.metaKey);
-        const updated = new Set(event.shiftKey || selection.has(element.id) ? selection : []);
-        for (const id of ids) {
+        const isolate = event.ctrlKey || event.metaKey;
+        const selectedIndividually = selection instanceof ExactSelection && selection.has(element.id);
+        const ids = selectionAt(scene, element, isolate || selectedIndividually);
+        const preserve = event.shiftKey || (!isolate && selection.has(element.id));
+        const existing = preserve ? selectedElements(scene, selection).map(item => item.id) : [];
+        const exact = ids instanceof ExactSelection || (preserve && selection instanceof ExactSelection);
+        const updated = exact ? new ExactSelection(existing) : new Set(existing);
+        const picked = exact && !(ids instanceof ExactSelection)
+          ? selectedElements(scene, ids).map(item => item.id) : ids;
+        for (const id of picked) {
           if (event.shiftKey && updated.has(id)) updated.delete(id);
           else updated.add(id);
         }
         onSelect(updated);
         gesture.current = { type: 'move', start, scene, ids: updated, clickIds: event.shiftKey ? undefined : ids };
       } else {
-        const existing = event.shiftKey ? new Set(selection) : new Set<string>();
+        const existing = event.shiftKey && selection instanceof ExactSelection
+          ? new ExactSelection(selection) : new Set(event.shiftKey ? selection : []);
         onSelect(existing);
         gesture.current = { type: 'marquee', start, existing };
       }
     } else if (tool === 'eraser') {
       const element = findElement(start);
-      gesture.current = { type: 'erase', ids: new Set(element && !element.locked ? [element.id] : []) };
+      const ids = new Set(element ? [element.id] : []);
+      gesture.current = { type: 'erase', previous: start, ids };
+      if (element) setPreview(withoutElements(scene, ids));
     } else if (tool !== 'image') {
       gesture.current = { type: 'draw', id: crypto.randomUUID(), start: snapped(start), points: [start], tool };
     }
@@ -628,10 +657,8 @@ export function Canvas({ scene, tool, temporaryPan, selection, onSelect, onCommi
       }
     } else if (active.type === 'marquee') {
       setMarquee(rectangle(active.start, current));
-    } else if (active.type === 'erase') {
-      const element = findElement(current);
-      if (element && !element.locked) active.ids.add(element.id);
-      setPreview({ ...scene, elements: scene.elements.filter(element => !active.ids.has(element.id)) });
+    } else if (active.type === 'erase' && eraseThrough(active, current)) {
+      setPreview(withoutElements(scene, active.ids));
     }
   }
 
@@ -689,16 +716,24 @@ export function Canvas({ scene, tool, temporaryPan, selection, onSelect, onCommi
       const { element } = draft(active, current, event.shiftKey, true, bind);
       onCommit({ ...scene, elements: [...scene.elements, element] });
       onDrawComplete(element);
-    } else if (active.type === 'erase' && active.ids.size) {
-      onCommit(withoutElements(scene, active.ids));
-      onSelect(new Set([...selection].filter(id => !active.ids.has(id))));
+    } else if (active.type === 'erase') {
+      eraseThrough(active, current);
+      if (active.ids.size) {
+        onCommit(withoutElements(scene, active.ids));
+        onSelect(new Set([...selection].filter(id => !active.ids.has(id))));
+      }
     } else if (active.type === 'marquee') {
       const box = rectangle(active.start, current);
-      const enclosed = scene.elements.filter(element =>
-        !element.locked && element.x >= box.x && element.y >= box.y
-        && element.x + element.width <= box.x + box.width && element.y + element.height <= box.y + box.height,
-      );
-      onSelect(new Set([...active.existing, ...enclosed.map(element => element.id)]));
+      const enclosed = scene.elements.filter(element => {
+        if (element.locked) return false;
+        const bounds = boundsOf([element])!;
+        return bounds.x >= box.x && bounds.y >= box.y &&
+          bounds.x + bounds.width <= box.x + box.width && bounds.y + bounds.height <= box.y + box.height;
+      });
+      const hits = new Set(enclosed.map(element => element.id));
+      onSelect(active.existing instanceof ExactSelection
+        ? new ExactSelection([...active.existing, ...selectedElements(scene, hits).map(element => element.id)])
+        : new Set([...active.existing, ...hits]));
     }
   }
 
@@ -721,7 +756,8 @@ export function Canvas({ scene, tool, temporaryPan, selection, onSelect, onCommi
     onViewport({ zoom, x: pointer.x - local.x * zoom, y: pointer.y - local.y * zoom });
   }
 
-  const gridGap = Math.max(5, 20 * viewport.zoom);
+  const screenGridStep = gridStep * viewport.zoom;
+  const gridGap = Math.ceil(5 / screenGridStep) * screenGridStep;
   return (
     <svg
       className="drawing-canvas"
@@ -733,7 +769,7 @@ export function Canvas({ scene, tool, temporaryPan, selection, onSelect, onCommi
         backgroundColor: shown.background,
         backgroundImage: grid ? 'radial-gradient(circle, #a9b5a666 1px, transparent 1px)' : undefined,
         backgroundSize: grid ? gridGap + 'px ' + gridGap + 'px' : undefined,
-        backgroundPosition: grid ? viewport.x + 'px ' + viewport.y + 'px' : undefined,
+        backgroundPosition: grid ? `${viewport.x - gridGap / 2}px ${viewport.y - gridGap / 2}px` : undefined,
       }}
       onPointerDown={pointerDown}
       onPointerMove={pointerMove}

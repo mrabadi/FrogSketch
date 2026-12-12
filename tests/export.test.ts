@@ -26,3 +26,13 @@ test('A horizontal arrow crops around its painted head without symmetric extra m
   scene.elements = [arrow];
   assert.deepEqual(output.exportLayout(scene, {}).bounds, { x: 74, y: 15, width: 102, height: 10 });
 });
+
+test('zero-padding crops include the visible width of high-pressure pen strokes', () => {
+  const scene = emptyScene();
+  const stroke = makeElement('freedraw', scene.mode, { x: 30, y: 70, width: 100, height: 0 }, {
+    points: [{ x: 0, y: 0 }, { x: 100, y: 0 }], pressures: [1, 1],
+  });
+  stroke.style.strokeWidth = 20;
+  scene.elements = [stroke];
+  assert.deepEqual(output.exportLayout(scene, {}).bounds, { x: 30, y: 56, width: 100, height: 28 });
+});

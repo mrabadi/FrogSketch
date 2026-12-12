@@ -77,3 +77,49 @@ test('saving a drawing replaces its bytes and restores clean saved state', async
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('restart reads the latest on-disk drawing when its cached recovery is clean', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'frogsketch-recovery-'));
+  const profile = path.join(directory, 'profile');
+  const filename = path.join(directory, 'diagram.rbbt');
+  const encoder = new TextEncoder();
+  try {
+    const store = new DrawingStore(profile);
+    await store.saveDrawing(filename, encoder.encode('saved drawing'));
+    await store.saveRecovery({ data: encoder.encode('cached drawing'), dirty: false });
+    await writeFile(filename, 'edited while FrogSketch was closed');
+
+    const restarted = new DrawingStore(profile);
+    await restarted.initialize();
+    const restored = await restarted.loadRecovery();
+    assert.equal(restored?.file?.path, filename);
+    assert.equal(restored?.dirty, false);
+    assert.equal(new TextDecoder().decode(restored?.data), 'edited while FrogSketch was closed');
+
+    await rm(filename);
+    assert.equal(new TextDecoder().decode((await restarted.loadRecovery())?.data), 'cached drawing');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('a delayed checkpoint from a previous document cannot become the new drawing’s recovery', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'frogsketch-recovery-'));
+  const profile = path.join(directory, 'profile');
+  const encoder = new TextEncoder();
+  try {
+    const store = new DrawingStore(profile);
+    const first = await store.saveDrawing(path.join(directory, 'first.rbbt'), encoder.encode('first'));
+    const second = await store.saveDrawing(path.join(directory, 'second.rbbt'), encoder.encode('second'));
+    await store.saveRecovery({ data: encoder.encode('late edits to first'), dirty: true }, first.id);
+
+    const restarted = new DrawingStore(profile);
+    await restarted.initialize();
+    const recovered = await restarted.loadRecovery();
+    assert.equal(recovered?.file?.path, second.path);
+    assert.equal(recovered?.dirty, false);
+    assert.equal(new TextDecoder().decode(recovered?.data), 'second');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

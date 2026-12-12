@@ -46,6 +46,7 @@ export function useDrawingDocument(bridge: DesktopBridge | undefined, report: (s
   const current = useRef(state);
   const ready = useRef(false);
   const working = useRef(false);
+  const pendingIngress = useRef<string[]>([]);
   const recoveryQueue = useRef(Promise.resolve());
   const [busy, setBusy] = useState(false);
   const [recents, setRecents] = useState<DrawingFile[]>([]);
@@ -81,7 +82,9 @@ export function useDrawingDocument(bridge: DesktopBridge | undefined, report: (s
     const json = encodeDrawing(present, 'rbbt');
     const dirty = stateToSave.baseline !== present;
     if (bridge) {
-      recoveryQueue.current = recoveryQueue.current.catch(() => {}).then(() => bridge.saveRecovery({ data: bytes(json), dirty }));
+      recoveryQueue.current = recoveryQueue.current.catch(() => {}).then(() => {
+        if (stateToSave === current.current) return bridge.saveRecovery({ data: bytes(json), dirty }, stateToSave.file?.id ?? null);
+      });
       return recoveryQueue.current;
     }
     try {
@@ -113,7 +116,7 @@ export function useDrawingDocument(bridge: DesktopBridge | undefined, report: (s
         if (bridge) {
           const entry = await bridge.loadRecovery();
           if (entry) {
-            const next = await decodeDrawing(entry.data, 'recovery.rbbt');
+            const next = await decodeDrawing(entry.data, entry.filename);
             if (!cancelled) restoreScene(next, entry.file, entry.dirty);
           }
           if (!cancelled) await refreshRecents();
@@ -139,17 +142,19 @@ export function useDrawingDocument(bridge: DesktopBridge | undefined, report: (s
   }, [bridge]);
 
   useEffect(() => {
-    if (!loaded) return;
-    const timeout = setTimeout(() => void recover(state).catch(error => report('Recovery failed. ' + errorMessage(error))), 250);
+    if (!loaded || busy) return;
+    const timeout = setTimeout(() => {
+      if (!working.current) void recover(state).catch(error => report('Recovery failed. ' + errorMessage(error)));
+    }, 250);
     return () => clearTimeout(timeout);
-  }, [state, loaded]);
+  }, [state, loaded, busy]);
 
   async function saveFile(saveAs = false, compatible = false): Promise<boolean> {
     const active = current.current;
     const format = compatible || !saveAs && active.file?.name.toLowerCase().endsWith('.excalidraw') ? 'excalidraw' : 'rbbt';
     const name = fileStem(active.file?.name ?? 'Untitled') + (format === 'excalidraw' ? '.excalidraw' : '.rbbt');
     const data = bytes(encodeDrawing(active.history.present, format));
-    const result = bridge ? await bridge.saveDrawing({ data, saveAs: saveAs || compatible, suggestedName: name }) : null;
+    const result = bridge ? await bridge.saveDrawing({ data, fileId: active.file?.id ?? null, saveAs: saveAs || compatible, suggestedName: name }) : null;
     if (bridge && !result) return false;
     if (!bridge) saveDownload(data, 'application/json', name);
     const latest = current.current;
@@ -183,6 +188,8 @@ export function useDrawingDocument(bridge: DesktopBridge | undefined, report: (s
     } finally {
       working.current = false;
       setBusy(false);
+      const ingressId = pendingIngress.current.shift();
+      if (ingressId) void openFile({ ingressId });
     }
   }
 
@@ -234,7 +241,10 @@ export function useDrawingDocument(bridge: DesktopBridge | undefined, report: (s
 
   useEffect(() => {
     if (!bridge || !loaded) return;
-    const unsubscribeOpen = bridge.onOpenRequest(ingressId => void openFile({ ingressId }));
+    const unsubscribeOpen = bridge.onOpenRequest(ingressId => {
+      if (working.current) pendingIngress.current.push(ingressId);
+      else void openFile({ ingressId });
+    });
     const unsubscribeClose = bridge.onCloseRequest(() => {
       if (working.current) {
         void bridge.completeClose(false);
@@ -247,17 +257,15 @@ export function useDrawingDocument(bridge: DesktopBridge | undefined, report: (s
           if (allow) {
             const active = current.current;
             if (active.baseline !== active.history.present) {
-              // The user discarded unsaved work. Reopening should recover the file on disk.
-              if (active.file) {
-                const original = await bridge.openDrawing({ recentId: active.file.id });
-                if (original) await bridge.saveRecovery({ data: original.data, dirty: false });
-              } else await bridge.saveRecovery(null);
+              await recoveryQueue.current.catch(() => {});
+              await bridge.saveRecovery(null, active.file?.id ?? null);
             } else await recover();
           }
         } catch (error) {
           allow = false;
           throw error;
         } finally {
+          if (allow) pendingIngress.current = [];
           await bridge.completeClose(allow);
         }
       });

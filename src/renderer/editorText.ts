@@ -1,6 +1,6 @@
 import { centerOf, rotated } from '../core/scene';
-import type { Point, Scene, SceneElement, Style } from '../core/scene';
-import { textElement, textMeasure } from './editorActions';
+import type { Bounds, Point, Scene, SceneElement, Style } from '../core/scene';
+import { resizeElements, textElement, textMeasure } from './editorActions';
 
 export type TextDraft = {
   sceneId: string;
@@ -137,4 +137,17 @@ export function draftTextElement(scene: Scene, draft: TextDraft, original?: Scen
 export function autoSizeText(scene: Scene, label: SceneElement): SceneElement {
   const draft = startTextDraft(scene, label, label.style, label);
   return draft ? draftTextElement(scene, draft, label) : label;
+}
+
+export function resizeWithBoundText(scene: Scene, selection: ReadonlySet<string>, original: Bounds, resized: Bounds): Scene {
+  const next = resizeElements(scene, selection, original, resized);
+  if (next === scene) return scene;
+  const previous = new Map(scene.elements.map(element => [element.id, element]));
+  const resizedContainers = new Set(next.elements.filter(element => {
+    const before = previous.get(element.id);
+    return acceptsLabel(element) && before && (before.width !== element.width || before.height !== element.height);
+  }).map(element => element.id));
+  if (!resizedContainers.size) return next;
+  return { ...next, elements: next.elements.map(element => element.kind === 'text'
+    && element.containerId && resizedContainers.has(element.containerId) ? autoSizeText(next, element) : element) };
 }

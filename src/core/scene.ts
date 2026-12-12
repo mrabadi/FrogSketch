@@ -373,9 +373,7 @@ export function connectorOutward(element: SceneElement, worldEndpoint: Point): P
   return port?.outward ?? outline.outward;
 }
 
-function connectorObstacle(arrow: SceneElement, element: SceneElement): Bounds {
-  const center = worldToLocal(arrow, centerOf(element));
-  const angle = element.angle - arrow.angle;
+function rotatedShapeBounds(element: SceneElement, center: Point, angle: number): Bounds {
   const cos = Math.abs(Math.cos(angle));
   const sin = Math.abs(Math.sin(angle));
   const extent = (a: number, b: number) => element.kind === 'diamond' ? Math.max(a, b) :
@@ -383,6 +381,10 @@ function connectorObstacle(arrow: SceneElement, element: SceneElement): Bounds {
   const width = extent(element.width * cos, element.height * sin);
   const height = extent(element.width * sin, element.height * cos);
   return { x: center.x - width / 2, y: center.y - height / 2, width, height };
+}
+
+function connectorObstacle(arrow: SceneElement, element: SceneElement): Bounds {
+  return rotatedShapeBounds(element, worldToLocal(arrow, centerOf(element)), element.angle - arrow.angle);
 }
 
 function routeBoundArrowGeometry(scene: Scene, arrow: SceneElement, targets?: ReadonlyMap<string, SceneElement>, previous?: SceneElement) {
@@ -415,15 +417,15 @@ export function routeBoundArrow(scene: Scene, arrow: SceneElement, targets?: Rea
   return routeBoundArrowGeometry(scene, arrow, targets).points;
 }
 
-function transformAttachment(point: Point, from: SceneElement, to: SceneElement): Point {
+function transformAttachment(point: Point, from: SceneElement, to: SceneElement, reflection?: 'x' | 'y'): Point {
   const before = centerOf(from);
   const after = centerOf(to);
   const resized = from.width !== to.width || from.height !== to.height;
   const oldContact = resized ? outlineAt(from, point).point : point;
   const local = rotated(oldContact, before, -from.angle);
   const candidate = rotated({
-    x: after.x + (local.x - before.x) * to.width / Math.max(1, from.width),
-    y: after.y + (local.y - before.y) * to.height / Math.max(1, from.height),
+    x: after.x + (local.x - before.x) * to.width / Math.max(1, from.width) * (reflection === 'x' ? -1 : 1),
+    y: after.y + (local.y - before.y) * to.height / Math.max(1, from.height) * (reflection === 'y' ? -1 : 1),
   }, after, to.angle);
   if (!resized) return candidate;
   const contact = outlineAt(to, candidate).point;
@@ -431,7 +433,7 @@ function transformAttachment(point: Point, from: SceneElement, to: SceneElement)
   return { x: contact.x + gap.x, y: contact.y + gap.y };
 }
 
-export function reflowArrowBindings(before: Scene, after: Scene): Scene {
+export function reflowArrowBindings(before: Scene, after: Scene, reflected?: { axis: 'x' | 'y'; ids: ReadonlySet<string> }): Scene {
   const original = new Map(before.elements.map(element => [element.id, element]));
   const current = new Map(after.elements.map(element => [element.id, element]));
   const elements = after.elements.map(element => {
@@ -445,7 +447,8 @@ export function reflowArrowBindings(before: Scene, after: Scene): Scene {
       const target = current.get(binding.elementId);
       if (!oldTarget || !target) return;
       if (oldTarget === target && previous === element) return;
-      const anchored = transformAttachment(localToWorld(previous, oldEndpoint), oldTarget, target);
+      const axis = reflected?.ids.has(binding.elementId) ? reflected.axis : undefined;
+      const anchored = transformAttachment(localToWorld(previous, oldEndpoint), oldTarget, target, axis);
       const actual = localToWorld(element, currentEndpoint);
       if (Math.hypot(anchored.x - actual.x, anchored.y - actual.y) < 1e-5) return;
       return worldToLocal(element, anchored);
@@ -461,9 +464,17 @@ export function reflowArrowBindings(before: Scene, after: Scene): Scene {
       return old && next && (old.x !== next.x || old.y !== next.y || old.width !== next.width ||
         old.height !== next.height || old.angle !== next.angle);
     };
-    if (route === points && !(elbow && (geometryChanged(element.startBinding) || geometryChanged(element.endBinding)))) return element;
-    const updated = { ...element, points: route };
-    return elbow ? { ...updated, ...routeBoundArrowGeometry(after, updated, current, previous) } : updated;
+    const reflectBinding = (binding: ElementBinding | undefined): ElementBinding | undefined => {
+      if (!binding?.fixedPoint || !reflected?.ids.has(binding.elementId)) return binding;
+      const [x, y] = binding.fixedPoint;
+      return { ...binding, fixedPoint: reflected.axis === 'x' ? [1 - x, y] : [x, 1 - y] };
+    };
+    const startBinding = reflectBinding(element.startBinding);
+    const endBinding = reflectBinding(element.endBinding);
+    const reroute = route !== points || (elbow && (geometryChanged(startBinding) || geometryChanged(endBinding)));
+    if (!reroute && startBinding === element.startBinding && endBinding === element.endBinding) return element;
+    const updated = { ...element, points: route, startBinding, endBinding };
+    return elbow && reroute ? { ...updated, ...routeBoundArrowGeometry(after, updated, current, previous) } : updated;
   });
   return elements.some((element, index) => element !== after.elements[index]) ? { ...after, elements } : after;
 }
@@ -475,17 +486,23 @@ export function boundsOf(elements: readonly SceneElement[]): Bounds | null {
   let top = Infinity;
   let right = -Infinity;
   let bottom = -Infinity;
+  const include = (minX: number, minY: number, maxX: number, maxY: number) => {
+    left = Math.min(left, minX);
+    top = Math.min(top, minY);
+    right = Math.max(right, maxX);
+    bottom = Math.max(bottom, maxY);
+  };
   for (const element of elements) {
-    const { x, y, width, height } = element;
-    const basePoints = element.points?.length
-      ? element.points.map((point) => ({ x: x + point.x, y: y + point.y }))
-      : [{ x, y }, { x: x + width, y }, { x, y: y + height }, { x: x + width, y: y + height }];
-    for (const point of basePoints) {
-      const position = element.angle ? rotated(point, centerOf(element), element.angle) : point;
-      left = Math.min(left, position.x);
-      right = Math.max(right, position.x);
-      top = Math.min(top, position.y);
-      bottom = Math.max(bottom, position.y);
+    const center = centerOf(element);
+    if (!element.points?.length) {
+      const box = rotatedShapeBounds(element, center, element.angle);
+      include(box.x, box.y, box.x + box.width, box.y + box.height);
+      continue;
+    }
+    for (const point of element.points) {
+      const absolute = { x: element.x + point.x, y: element.y + point.y };
+      const position = element.angle ? rotated(absolute, center, element.angle) : absolute;
+      include(position.x, position.y, position.x, position.y);
     }
   }
   return { x: left, y: top, width: right - left, height: bottom - top };
@@ -539,15 +556,21 @@ export function hitTest(scene: Scene, point: Point, tolerance = 5, includeLocked
   return candidates.at(-1);
 }
 
+/** Select group members independently while keeping their bound labels. */
+export class ExactSelection extends Set<string> {}
+
 export function selectedElements(scene: Scene, ids: ReadonlySet<string>): SceneElement[] {
   const selected = new Set(ids);
   const groups = new Set<string>();
+  const expandGroups = !(ids instanceof ExactSelection);
   let changed = true;
   while (changed) {
     changed = false;
-    for (const element of scene.elements) {
-      if (!selected.has(element.id)) continue;
-      for (const group of element.groupIds) groups.add(group);
+    if (expandGroups) {
+      for (const element of scene.elements) {
+        if (!selected.has(element.id)) continue;
+        for (const group of element.groupIds) groups.add(group);
+      }
     }
     for (const element of scene.elements) {
       if (selected.has(element.id)) continue;
@@ -561,9 +584,15 @@ export function selectedElements(scene: Scene, ids: ReadonlySet<string>): SceneE
   return scene.elements.filter((element) => selected.has(element.id));
 }
 
+export function editableSelection(scene: Scene, selection: ReadonlySet<string>): SceneElement[] {
+  const locked = new Set(scene.elements.filter(element => element.locked).map(element => element.id));
+  return selectedElements(scene, selection).filter(element =>
+    !element.locked && !(element.containerId && locked.has(element.containerId)));
+}
+
 export function moveElements(scene: Scene, ids: ReadonlySet<string>, delta: Point): Scene {
   if (!delta.x && !delta.y) return scene;
-  const moving = new Set(selectedElements(scene, ids).filter((element) => !element.locked).map((element) => element.id));
+  const moving = new Set(editableSelection(scene, ids).map(element => element.id));
   if (!moving.size) return scene;
   const elements = scene.elements.map((element) => {
     const moves = moving.has(element.id);

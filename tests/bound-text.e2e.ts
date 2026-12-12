@@ -6,7 +6,7 @@ import test from 'node:test';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright';
 import type { Scene } from '../src/core/scene';
 import { emptyScene, makeElement } from '../src/core/scene';
-import { encodeDrawing } from '../src/core/formats';
+import { decodeLibrary, encodeDrawing } from '../src/core/formats';
 import { positionLabel } from '../src/renderer/editorText';
 
 async function withEditor(run: (page: Page, app: ElectronApplication, profile: string) => Promise<void>) {
@@ -125,6 +125,130 @@ test('a label wraps to a rotated shape while preserving authored text and its an
     await editor.press('Escape');
     assert.equal(await editor.count(), 0);
     assert.equal(await page.locator('[data-kind="text"]').count(), 1);
+  });
+});
+
+test('resizing a labeled shape rewraps the same text through both resize entry points', async () => {
+  await withEditor(async page => {
+    await draw(page, 'Rectangle', [310, 160], [660, 340]);
+    const shape = page.locator('[data-kind=rectangle] rect');
+    const original = (await shape.boundingBox())!;
+    await page.mouse.dblclick(original.x + original.width / 2, original.y + original.height / 2);
+    const text = page.getByRole('textbox', { name: 'Edit canvas text', exact: true });
+    const value = 'Deployment acceptance review';
+    await text.fill(value);
+    await text.press('Control+Enter');
+    const label = page.locator('[data-kind=text] text');
+    assert.equal(await label.locator('tspan').count(), 1);
+    await page.getByText('Position and size', { exact: true }).click();
+    const width = page.getByLabel('Width', { exact: true });
+    await width.fill('140');
+    await width.press('Enter');
+    assert.ok(await label.locator('tspan').count() > 1);
+    assert.ok((await label.boundingBox())!.width <= 140);
+    await page.keyboard.press('Control+z');
+    assert.equal(await label.locator('tspan').count(), 1);
+
+    const handle = (await page.locator('[data-handle=se]').boundingBox())!;
+    const start = { x: handle.x + handle.width / 2, y: handle.y + handle.height / 2 };
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(start.x - 210, start.y, { steps: 5 });
+    await page.mouse.up();
+    assert.ok(await label.locator('tspan').count() > 1);
+    const box = (await shape.boundingBox())!;
+    await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+    assert.equal(await text.inputValue(), value);
+  });
+});
+
+test('finding a wrapped label selects the result for editing even with a drawing tool active', async () => {
+  await withEditor(async page => {
+    await draw(page, 'Rectangle', [315, 155], [447, 321]);
+    const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+    const shape = canvas.locator('[data-kind=rectangle] rect');
+    const box = (await shape.boundingBox())!;
+    await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+    const text = page.getByRole('textbox', { name: 'Edit canvas text', exact: true });
+    await text.fill('Deployment acceptance review');
+    await text.press('Control+Enter');
+    assert.ok(await canvas.locator('[data-kind=text] tspan').count() > 1);
+
+    await page.getByRole('button', { name: 'Arrow', exact: true }).click();
+    await page.keyboard.press('Control+f');
+    const search = page.getByRole('complementary', { name: 'Search drawing', exact: true });
+    await search.getByRole('searchbox', { name: 'Find text', exact: true }).fill('deployment acceptance');
+    await search.getByRole('button', { name: 'Deployment acceptance review', exact: true }).click();
+    assert.equal(await page.getByRole('button', { name: 'Select', exact: true }).getAttribute('aria-pressed'), 'true');
+    assert.ok(await canvas.evaluate(node => document.activeElement === node));
+    const before = (await shape.boundingBox())!;
+    await page.keyboard.press('ArrowRight');
+    assert.equal((await shape.boundingBox())!.x, before.x + 1);
+  });
+});
+
+test('a labeled library item exports, imports, inserts an independent copy, and undoes', async () => {
+  await withEditor(async (page, app, profile) => {
+    await draw(page, 'Rectangle', [315, 165], [525, 310]);
+    const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+    const box = (await canvas.locator('[data-kind=rectangle] rect').boundingBox())!;
+    await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+    const editor = page.getByRole('textbox', { name: 'Edit canvas text', exact: true });
+    await editor.fill('Quality gate');
+    await editor.press('Control+Enter');
+    await page.getByRole('button', { name: 'Library', exact: true }).click();
+    const library = page.getByRole('complementary', { name: 'Drawing library', exact: true });
+    await library.getByRole('button', { name: 'Add selection', exact: true }).click();
+
+    const filename = path.join(profile, 'Gates.excalidrawlib');
+    await app.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+    }, filename);
+    await library.getByRole('button', { name: 'Export', exact: true }).click();
+    await page.getByText('Exported Gates.excalidrawlib', { exact: true }).waitFor();
+    const [[shape, label]] = decodeLibrary(new Uint8Array(await readFile(filename)));
+    assert.equal(label.containerId, shape.id);
+    assert.equal(label.text, 'Quality gate');
+    await library.getByRole('button', { name: 'Remove item 1', exact: true }).click();
+    await library.getByText('No saved items', { exact: true }).waitFor();
+    const opening = page.waitForEvent('filechooser');
+    await library.getByRole('button', { name: 'Import', exact: true }).click();
+    await (await opening).setFiles(filename);
+    await library.getByRole('button', { name: 'Quality gate', exact: true }).click();
+    assert.equal(await canvas.locator('[data-kind=rectangle]').count(), 2);
+    assert.equal(await canvas.locator('[data-kind=text]').count(), 2);
+    const saved = await save(page, app, profile);
+    const [first, original, copy, copiedLabel] = saved.elements;
+    assert.notEqual(copy.id, first.id);
+    assert.notEqual(copiedLabel.id, original.id);
+    assert.equal(copiedLabel.containerId, copy.id);
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    assert.equal(await canvas.locator('[data-kind=rectangle]').count(), 1);
+    assert.equal(await canvas.locator('[data-kind=text]').count(), 1);
+  });
+});
+
+test('an imported locked shape with an unlocked label offers Unlock immediately', async () => {
+  await withEditor(async (page, app, profile) => {
+    const scene = emptyScene();
+    const shape = makeElement('rectangle', scene.mode, { x: 310, y: 140, width: 140, height: 100 }, { locked: true });
+    const label = positionLabel(makeElement('text', scene.mode, { x: 0, y: 0, width: 60, height: 20 }, { text: 'Review' }), shape);
+    scene.elements = [shape, label];
+    const filename = path.join(profile, 'Locked.rbbt');
+    await writeFile(filename, encodeDrawing(scene, 'rbbt'));
+    await app.evaluate(({ dialog }, file) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
+    }, filename);
+    await command(page, 'File', 'Open…');
+    const rectangle = page.locator('[data-kind=rectangle] rect');
+    await rectangle.waitFor();
+    const box = (await rectangle.boundingBox())!;
+    await page.mouse.click(box.x + 20, box.y + 20, { button: 'right' });
+    const menu = page.getByRole('menu', { name: 'Canvas commands', exact: true });
+    await menu.getByRole('menuitem', { name: 'Edit selection', exact: true }).click();
+    await menu.getByRole('menuitem', { name: 'Unlock', exact: true }).click();
+    await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+    assert.equal(await page.getByRole('textbox', { name: 'Edit canvas text', exact: true }).inputValue(), 'Review');
   });
 });
 

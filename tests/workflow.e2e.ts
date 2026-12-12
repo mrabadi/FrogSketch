@@ -57,6 +57,97 @@ async function drag(page: Page, x: number, y: number, dx: number, dy: number) {
   await page.mouse.up();
 }
 
+async function selectionCommand(page: Page, name: string) {
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Edit selection', exact: true }).click();
+  await page.getByRole('menuitem', { name, exact: true }).click();
+}
+
+test('pasting a shape style preserves custom bound text and includes rounded edges', () => withEditor(async page => {
+  const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+  const properties = page.getByRole('complementary', { name: 'Properties', exact: true });
+  const rectangle = page.getByRole('button', { name: 'Rectangle', exact: true });
+  const area = (await canvas.boundingBox())!;
+  await rectangle.click();
+  await properties.getByRole('group', { name: 'Stroke width', exact: true }).waitFor();
+  await drag(page, 305, 155, 170, 90);
+  await rectangle.click();
+  await drag(page, 540, 280, 175, 110);
+
+  await page.mouse.dblclick(area.x + 625, area.y + 315);
+  const editor = page.getByRole('textbox', { name: 'Edit canvas text', exact: true });
+  await editor.fill('Custom');
+  await properties.getByLabel('Font', { exact: true }).selectOption('Excalifont');
+  await properties.getByRole('group', { name: 'Font size', exact: true }).getByRole('button', { name: 'Very large', exact: true }).click();
+  await properties.getByRole('button', { name: 'Stroke #356078', exact: true }).click();
+  await editor.press('Control+Enter');
+
+  await page.mouse.click(area.x + 355, area.y + 185);
+  await properties.getByRole('button', { name: 'Stroke #994a55', exact: true }).click();
+  await properties.getByRole('group', { name: 'Edges', exact: true }).getByRole('button', { name: 'Round', exact: true }).click();
+  await selectionCommand(page, 'Copy style');
+  await page.mouse.click(area.x + 565, area.y + 305);
+  await selectionCommand(page, 'Paste style');
+
+  const label = canvas.locator('[data-kind=text] text');
+  assert.match(await label.getAttribute('font-family') ?? '', /Excalifont/);
+  assert.equal(await label.getAttribute('font-size'), '36');
+  assert.equal(await label.getAttribute('fill'), '#356078');
+  const target = canvas.locator('[data-kind=rectangle] rect').last();
+  assert.equal(await target.getAttribute('stroke'), '#994a55');
+  assert.equal(await target.getAttribute('rx'), '12');
+  await page.keyboard.press('Control+z');
+  assert.equal(await target.getAttribute('stroke'), '#222624');
+}));
+
+test('locked objects survive keyboard and context deletion until explicitly unlocked', () => withEditor(async page => {
+  const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+  const area = (await canvas.boundingBox())!;
+  await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
+  await page.getByRole('group', { name: 'Stroke width', exact: true }).waitFor();
+  await drag(page, 325, 180, 130, 90);
+  await selectionCommand(page, 'Lock');
+  const shape = canvas.locator('[data-kind=rectangle]');
+  await page.keyboard.press('Delete');
+  assert.equal(await shape.count(), 1);
+
+  await page.mouse.click(area.x + 365, area.y + 210, { button: 'right' });
+  assert.ok(await page.getByRole('menuitem', { name: 'Delete', exact: true }).isDisabled());
+  await page.getByRole('menuitem', { name: 'Edit selection', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Unlock', exact: true }).click();
+  await page.mouse.click(area.x + 365, area.y + 210);
+  await page.keyboard.press('Delete');
+  assert.equal(await shape.count(), 0);
+}));
+
+test('locking a line immediately disables its open point editor', () => withEditor(async page => {
+  const area = (await page.getByRole('application', { name: 'Drawing canvas' }).boundingBox())!;
+  await page.getByRole('button', { name: 'Line', exact: true }).click();
+  await drag(page, 310, 180, 200, 100);
+  await page.mouse.click(area.x + 410, area.y + 230, { button: 'right' });
+  await page.getByRole('menuitem', { name: 'Edit line points', exact: true }).click();
+  const vertices = page.locator('[data-point-index]');
+  assert.equal(await vertices.count(), 2);
+  await selectionCommand(page, 'Lock');
+  assert.equal(await vertices.count(), 0);
+}));
+
+test('view-only mode protects drawing settings and still permits canvas navigation', () => withEditor(async page => {
+  await page.getByRole('button', { name: 'View', exact: true }).click();
+  await page.getByRole('menuitemcheckbox', { name: 'View only', exact: true }).click();
+  const mode = page.getByLabel('Drawing mode', { exact: true });
+  assert.ok(await mode.isDisabled(), 'The creation mode is stored with the drawing');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  assert.ok(await page.getByRole('menuitemcheckbox', { name: 'Sketch', exact: true }).isDisabled());
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: 'Reset zoom', exact: true }).innerText(), '120%');
+  await page.getByRole('button', { name: 'View', exact: true }).click();
+  await page.getByRole('menuitemcheckbox', { name: 'View only', exact: true }).click();
+  await mode.selectOption('sketch');
+  assert.equal(await mode.inputValue(), 'sketch');
+}));
+
 test('opening and closing a context submenu by keyboard keeps focus in the right menu', () => withEditor(async (page) => {
   await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
   await drag(page, 345, 185, 130, 90);
