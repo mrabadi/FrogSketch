@@ -1,14 +1,18 @@
 export type Mode = 'professional' | 'sketch';
 
 const professional = {
-  gray: ['#f0f1f0', '#d6d9d7', '#b6bcb9', '#8b9490', '#222624'],
-  brown: ['#f2eae5', '#decac0', '#c6aa9c', '#a68776', '#6f5747'],
+  gray: ['#f0f1f0', '#d6d9d7', '#b6bcb9', '#8b9490', '#414a47'],
+  bronze: ['#f2eae5', '#decac0', '#c6aa9c', '#a68776', '#6f5747'],
   green: ['#e6f0ec', '#cce0d7', '#a5c9b8', '#77a28b', '#2f6b57'],
   blue: ['#e4edf1', '#c8dce5', '#9fbecd', '#6d97ac', '#356078'],
-  purple: ['#ece7f0', '#d8cbe0', '#bca9c8', '#9179a3', '#66507a'],
+  violet: ['#ece7f0', '#d8cbe0', '#bca9c8', '#9179a3', '#66507a'],
   yellow: ['#faf2dc', '#f2dfad', '#e6c97a', '#d0a84f', '#b38b30'],
   red: ['#f7e9eb', '#edcfd3', '#deadb4', '#be7984', '#994a55'],
   orange: ['#f8ebe2', '#f0d3bf', '#e4ac88', '#c97f52', '#a95f2b'],
+  pink: ['#f4e7ee', '#e9cee0', '#d5a5c0', '#bf789e', '#a3557c'],
+  grape: ['#f1e7ee', '#e2ccdd', '#c5a0bd', '#9d7695', '#784f70'],
+  cyan: ['#e3eff2', '#c2dce1', '#94bcc5', '#62969f', '#397582'],
+  teal: ['#e1f0ed', '#c3ddd7', '#98c0b6', '#68978c', '#386e68'],
 } as const;
 
 const sketch = {
@@ -26,14 +30,7 @@ const sketch = {
   teal: ['#e6fcf5', '#96f2d7', '#38d9a9', '#12b886', '#099268'],
 } as const;
 
-const pairs = [
-  ['gray', 'gray'], ['brown', 'bronze'], ['green', 'green'], ['blue', 'blue'],
-  ['purple', 'violet'], ['yellow', 'yellow'], ['red', 'red'], ['orange', 'orange'],
-] as const;
-
-const additionalPairs = [
-  ['red', 'pink'], ['purple', 'grape'], ['blue', 'cyan'], ['green', 'teal'],
-] as const;
+const colorOrder = ['cyan', 'blue', 'violet', 'grape', 'pink', 'green', 'teal', 'yellow', 'orange', 'red'] as const;
 
 const toProfessional = new Map<string, string>();
 const toSketch = new Map<string, string>();
@@ -41,13 +38,15 @@ const fillsToProfessional = new Map<string, string>();
 const fillsToSketch = new Map<string, string>();
 // The first Professional and second Sketch tint are the reference Background swatches.
 const fillTint = [1, 0, 2, 3, 4];
-for (const [proName, sketchName] of pairs) {
-  professional[proName].forEach((color, index) => toSketch.set(color, sketch[sketchName][index]));
-  professional[proName].forEach((color, index) => fillsToSketch.set(color, sketch[sketchName][fillTint[index]]));
-}
-for (const [proName, sketchName] of [...pairs, ...additionalPairs]) {
-  sketch[sketchName].forEach((color, index) => toProfessional.set(color, professional[proName][index]));
-  sketch[sketchName].forEach((color, index) => fillsToProfessional.set(color, professional[proName][fillTint[index]]));
+for (const family of ['gray', 'bronze', ...colorOrder] as const) {
+  const professionalTints = professional[family];
+  const sketchTints = sketch[family];
+  professionalTints.forEach((color, index) => {
+    toSketch.set(color, sketchTints[index]);
+    toProfessional.set(sketchTints[index], color);
+    fillsToSketch.set(color, sketchTints[fillTint[index]]);
+    fillsToProfessional.set(sketchTints[fillTint[index]], color);
+  });
 }
 toSketch.set('#222624', '#1e1e1e');
 toSketch.set('#fafaf7', '#ffffff');
@@ -77,18 +76,16 @@ export function pickerPalette(mode: Mode, control: ColorControlKind): { families
     { id: 'white', label: pro ? 'Warm white' : 'White', colors: [white] },
     { id: 'gray', label: 'Gray', colors: colors.gray },
     { id: 'black', label: pro ? 'Graphite' : 'Black', colors: [black] },
-    { id: 'bronze', label: pro ? 'Brown' : 'Bronze', colors: pro ? professional.brown : sketch.bronze },
+    { id: 'bronze', label: pro ? 'Brown' : 'Bronze', colors: colors.bronze },
   ];
-  const order = pro ? ['green', 'blue', 'purple', 'yellow', 'red', 'orange'] as const :
-    ['cyan', 'blue', 'violet', 'grape', 'pink', 'green', 'teal', 'yellow', 'orange', 'red'] as const;
-  const families = [...common, ...order.map(id => ({
+  const families = [...common, ...colorOrder.map(id => ({
     id,
     label: id[0].toUpperCase() + id.slice(1),
-    colors: id in colors ? (colors as Record<string, readonly string[]>)[id] : [],
+    colors: colors[id],
   }))];
   if (control === 'canvas') return {
     families: families.filter(family => family.id !== 'transparent'),
-    quick: pro ? [white, professional.gray[0], professional.blue[0], professional.yellow[0], professional.brown[0]] :
+    quick: pro ? [white, professional.gray[0], professional.blue[0], professional.yellow[0], professional.bronze[0]] :
       [white, '#f8f9fa', '#f5faff', '#fffce8', '#fdf8f6'],
     shade,
   };
@@ -109,17 +106,4 @@ function normalizeColor(color: string) {
 
 export function convertFillColor(color: string, target: Mode): string {
   return (target === 'professional' ? fillsToProfessional : fillsToSketch).get(normalizeColor(color)) ?? color;
-}
-
-export function matchingFill(outline: string, mode: Mode): string {
-  const color = normalizeColor(outline);
-  if (['transparent', 'none', '#000000', '#222624', '#1e1e1e', '#ffffff', '#fafaf7'].includes(color)) return 'transparent';
-  const palette = pickerPalette(mode, 'background');
-  const family = palette.families.find(item => item.colors.length > 1 && item.colors.includes(color));
-  if (family) return family.colors[palette.shade];
-  if (!/^#[0-9a-f]{6}$/.test(color)) return 'transparent';
-  const strength = mode === 'professional' ? 0.16 : 0.24;
-  const tint = color.slice(1).match(/../g)!.map(channel =>
-    Math.round(255 - (255 - Number.parseInt(channel, 16)) * strength).toString(16).padStart(2, '0'));
-  return '#' + tint.join('');
 }

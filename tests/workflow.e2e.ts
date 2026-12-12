@@ -150,12 +150,31 @@ test('a click within a selection focuses the clicked object while a drag moves t
   await click(600, 228);
   await page.keyboard.up('Shift');
   const outline = canvas.locator('rect.selection-outline');
-  assert.equal(await outline.getAttribute('width'), '370');
+  const selectionWidth = Number(await outline.getAttribute('width'));
+  assert.ok(selectionWidth > 370 && selectionWidth < 390, 'The selection frame surrounds both objects');
 
   await drag(page, 600, 228, 35, 35);
-  assert.equal(await outline.getAttribute('width'), '370');
+  assert.equal(Number(await outline.getAttribute('width')), selectionWidth);
   await click(635, 263);
-  assert.equal(await outline.getAttribute('width'), '120', 'A click narrows the existing selection');
+  assert.equal(Number(await outline.getAttribute('width')), selectionWidth - 250, 'A click narrows the existing selection');
+}));
+
+test('dragging a padded resize handle changes the actual edges by the pointer movement', () => withEditor(async (page) => {
+  const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+  await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
+  await page.getByRole('group', { name: 'Stroke width', exact: true }).waitFor();
+  await drag(page, 345, 185, 120, 75);
+  const shape = canvas.locator('[data-kind=rectangle] rect');
+  assert.equal(await shape.getAttribute('width'), '120');
+  const handle = (await canvas.locator('[data-handle=se]').boundingBox())!;
+  const x = handle.x + handle.width / 2;
+  const y = handle.y + handle.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 30, y + 20, { steps: 5 });
+  await page.mouse.up();
+  assert.equal(await shape.getAttribute('width'), '150');
+  assert.equal(await shape.getAttribute('height'), '95');
 }));
 
 test('line point editing adds a midpoint and deletes only the selected vertex', () => withEditor(async (page) => {
@@ -279,4 +298,28 @@ test('dragging an elbow arrow endpoint keeps the other endpoint anchored', () =>
     'Dragging one endpoint must leave the opposite endpoint in place');
   const stroke = canvas.locator('[data-kind="arrow"] g[stroke] > path').first();
   assert.equal(await stroke.getAttribute('d'), 'M0,80L110,80L110,0L220,0');
+}));
+
+test('dragging a selected elbow segment repositions the bend without moving its endpoints', () => withEditor(async (page) => {
+  const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+  await page.getByRole('button', { name: 'Arrow', exact: true }).click();
+  await page.getByRole('group', { name: 'Arrow type', exact: true }).waitFor();
+  await drag(page, 320, 210, 220, 140);
+  const stroke = canvas.locator('[data-kind="arrow"] g[stroke] > path').first();
+  assert.equal(await stroke.getAttribute('d'), 'M0,0L110,0L110,140L220,140');
+  const segments = canvas.locator('[data-elbow-segment]');
+  assert.equal(await segments.count(), 3, 'A selected elbow exposes one drag handle per segment');
+  const middle = (await segments.nth(1).boundingBox())!;
+  const x = middle.x + middle.width / 2;
+  const y = middle.y + middle.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 35, y + 15, { steps: 5 });
+  assert.equal(await stroke.getAttribute('d'), 'M0,0L145,0L145,140L220,140', 'Only the perpendicular drag component affects the bend');
+  await page.mouse.up();
+  const moved = await stroke.getAttribute('d');
+  await page.keyboard.press('Control+z');
+  assert.equal(await stroke.getAttribute('d'), 'M0,0L110,0L110,140L220,140');
+  await page.keyboard.press('Control+Shift+z');
+  assert.equal(await stroke.getAttribute('d'), moved);
 }));

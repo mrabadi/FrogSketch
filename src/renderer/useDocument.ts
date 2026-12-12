@@ -4,7 +4,6 @@ import type { History, Mode, Scene, SceneElement } from '../core/scene';
 import { decodeDrawing, decodeLibrary, encodeDrawing } from '../core/formats';
 import type { DesktopBridge, DrawingFile } from '../desktop/api';
 
-const modeKey = 'frogsketch.mode';
 const recoveryKey = 'frogsketch.recovery';
 
 export const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -39,17 +38,9 @@ type DocumentState = {
   revision: number;
 };
 
-function readMode(): Mode {
-  try {
-    return localStorage.getItem(modeKey) === 'sketch' ? 'sketch' : 'professional';
-  } catch {
-    return 'professional';
-  }
-}
-
 export function useDrawingDocument(bridge: DesktopBridge | undefined, report: (status: string) => void, importLibrary: (items: SceneElement[][]) => void) {
   const [state, setState] = useState<DocumentState>(() => {
-    const scene = emptyScene(readMode());
+    const scene = emptyScene();
     return { file: null, history: createHistory(scene), baseline: scene, revision: 0 };
   });
   const current = useRef(state);
@@ -70,11 +61,6 @@ export function useDrawingDocument(bridge: DesktopBridge | undefined, report: (s
   function setMode(mode: Mode) {
     const active = current.current;
     if (active.history.present.mode === mode) return;
-    try {
-      localStorage.setItem(modeKey, mode);
-    } catch {
-      // A mode change should still apply for the current session.
-    }
     const present = { ...active.history.present, mode };
     setDocument({
       ...active,
@@ -114,6 +100,12 @@ export function useDrawingDocument(bridge: DesktopBridge | undefined, report: (s
     setDocument({ file, history: createHistory(next), baseline: changed ? null : next, revision: current.current.revision + 1 });
   }
 
+  function restoreScene(next: Scene, file: DrawingFile | null, dirty: boolean) {
+    const blank = !file && !dirty && !next.legacy && !next.elements.length &&
+      !Object.keys(next.files).length && next.background === '#ffffff';
+    replaceScene(blank ? { ...next, mode: 'professional' } : next, file, dirty);
+  }
+
   useEffect(() => {
     let cancelled = false;
     async function restore() {
@@ -122,7 +114,7 @@ export function useDrawingDocument(bridge: DesktopBridge | undefined, report: (s
           const entry = await bridge.loadRecovery();
           if (entry) {
             const next = await decodeDrawing(entry.data, 'recovery.rbbt');
-            if (!cancelled) replaceScene(next, entry.file, entry.dirty);
+            if (!cancelled) restoreScene(next, entry.file, entry.dirty);
           }
           if (!cancelled) await refreshRecents();
         } else {
@@ -130,7 +122,7 @@ export function useDrawingDocument(bridge: DesktopBridge | undefined, report: (s
           const entry = stored && JSON.parse(stored) as { json: string; dirty: boolean };
           if (entry) {
             const next = await decodeDrawing(bytes(entry.json), 'recovery.rbbt');
-            if (!cancelled) replaceScene(next, null, entry.dirty);
+            if (!cancelled) restoreScene(next, null, entry.dirty);
           }
         }
       } catch (error) {
@@ -229,7 +221,7 @@ export function useDrawingDocument(bridge: DesktopBridge | undefined, report: (s
     return run('Could not create a new drawing.', async () => {
       if (!await confirmLeave()) return;
       await bridge?.activateDrawing(null);
-      replaceScene(emptyScene(current.current.history.present.mode), null);
+      replaceScene(emptyScene(), null);
       await recover();
       report('New canvas');
     });

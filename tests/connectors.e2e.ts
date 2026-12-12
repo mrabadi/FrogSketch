@@ -35,6 +35,110 @@ async function endpoints(path: Locator) {
   });
 }
 
+test('hover exposes four ports and prefers a nearby one while keeping free edge attachment', async () => {
+  await withEditor(async page => {
+    await page.setViewportSize({ width: 1050, height: 740 });
+    const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+    const { x, y } = (await canvas.boundingBox())!;
+    const tool = (name: string) => page.getByRole('button', { name, exact: true });
+    await tool('Rectangle').click();
+    await page.getByRole('complementary', { name: 'Properties', exact: true }).getByRole('heading', { name: 'Rectangle', exact: true }).waitFor();
+    await page.mouse.move(x + 550, y + 210);
+    await page.mouse.down();
+    await page.mouse.move(x + 710, y + 330, { steps: 5 });
+    await page.mouse.up();
+    await canvas.locator('[data-kind=rectangle]').waitFor();
+    await tool('Arrow').click();
+    await page.mouse.move(x + 538, y + 277);
+    const ports = canvas.locator('[data-anchor-port]');
+    await ports.first().waitFor();
+    assert.deepEqual(await ports.evaluateAll(items => items.map(item => [
+      item.getAttribute('data-anchor-port'), Number(item.getAttribute('cx')), Number(item.getAttribute('cy')),
+    ])), [['top', 630, 210], ['right', 710, 270], ['bottom', 630, 330], ['left', 550, 270]]);
+    assert.equal(await canvas.locator('[data-anchor-port][data-active="true"]').getAttribute('data-anchor-port'), 'left');
+
+    await page.mouse.move(x + 275, y + 185);
+    await page.mouse.down();
+    await page.mouse.move(x + 538, y + 277, { steps: 5 });
+    await page.mouse.up();
+    const snapped = (await endpoints(canvas.locator('[data-kind=arrow]').first().locator('path').first())).end;
+    assert.ok(Math.abs(snapped.x - 545) < 1 && Math.abs(snapped.y - 270) < 1);
+
+    await tool('Arrow').click();
+    await page.mouse.move(x + 538, y + 295);
+    await ports.first().waitFor();
+    assert.equal(await canvas.locator('[data-anchor-port][data-active="true"]').count(), 0);
+    await page.mouse.move(x + 275, y + 400);
+    await page.mouse.down();
+    await page.mouse.move(x + 538, y + 295, { steps: 5 });
+    await page.mouse.up();
+    const free = (await endpoints(canvas.locator('[data-kind=arrow]').last().locator('path').first())).end;
+    assert.ok(Math.abs(free.x - 545) < 1 && Math.abs(free.y - 295) < 1);
+  });
+});
+
+test('an elbow exits a rectangle port outward and enters a diamond port along its axis', async () => {
+  await withEditor(async (page, app, profile) => {
+    await page.setViewportSize({ width: 1050, height: 740 });
+    const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+    const { x, y } = (await canvas.boundingBox())!;
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    await button('Rectangle').click();
+    await page.getByRole('complementary', { name: 'Properties', exact: true }).getByRole('heading', { name: 'Rectangle', exact: true }).waitFor();
+    await page.mouse.move(x + 300, y + 145);
+    await page.mouse.down();
+    await page.mouse.move(x + 460, y + 265, { steps: 6 });
+    await page.mouse.up();
+    await button('Diamond').click();
+    await page.mouse.move(x + 540, y + 465);
+    await page.mouse.down();
+    await page.mouse.move(x + 710, y + 605, { steps: 6 });
+    await page.mouse.up();
+    await button('Arrow').click();
+    await page.mouse.move(x + 474, y + 205);
+    await page.mouse.down();
+    await page.mouse.move(x + 625, y + 451, { steps: 6 });
+    await page.mouse.up();
+    const line = canvas.locator('[data-kind=arrow] path').first();
+    const samples = await line.evaluate(item => {
+      const path = item as SVGPathElement;
+      const length = path.getTotalLength();
+      return [0, 3, length - 3, length].map(offset => {
+        const point = path.getPointAtLength(offset).matrixTransform(path.getCTM()!);
+        return { x: point.x, y: point.y };
+      });
+    });
+    const [first, after, before, last] = samples;
+    assert.ok(after.x > first.x + 2 && Math.abs(after.y - first.y) < 1, 'The elbow must leave the rectangle headed right');
+    assert.ok(last.y > before.y + 2 && Math.abs(last.x - before.x) < 1, 'The elbow must reach the diamond headed down');
+    assert.ok(Math.abs(first.x - 465) < 1 && Math.abs(last.x - 625) < 1 && Math.abs(last.y - 460) < 1);
+
+    const original = await line.getAttribute('d');
+    const handle = (await canvas.locator('[data-elbow-segment="0"]').boundingBox())!;
+    const midpoint = { x: handle.x + handle.width / 2, y: handle.y + handle.height / 2 };
+    await page.mouse.move(midpoint.x, midpoint.y);
+    await page.mouse.down();
+    await page.mouse.move(midpoint.x, midpoint.y + 40, { steps: 6 });
+    await page.mouse.up();
+    assert.notEqual(await line.getAttribute('d'), original);
+    assert.deepEqual(await endpoints(line), { start: first, end: last }, 'Bend edits leave both attachment endpoints fixed');
+
+    const filename = path.join(profile, 'Edited elbow.rbbt');
+    await app.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+    }, filename);
+    await page.keyboard.press('Control+Shift+s');
+    await page.getByText('Saved Edited elbow.rbbt', { exact: true }).waitFor();
+    const saved = await decodeDrawing(await readFile(filename), filename);
+    const elbow = saved.elements.find(element => element.kind === 'arrow')!;
+    assert.equal(elbow.startBinding?.elementId, saved.elements.find(element => element.kind === 'rectangle')?.id);
+    assert.equal(elbow.endBinding?.elementId, saved.elements.find(element => element.kind === 'diamond')?.id);
+    const points = elbow.points!;
+    assert.ok(points.length > 3 && points.every((point, index) =>
+      index === 0 || (point.x === points[index - 1].x) !== (point.y === points[index - 1].y)), 'The saved bends are nonzero orthogonal segments');
+  });
+});
+
 test('each arrowhead opens the four legacy icons with Professional Triangle selected', async () => {
   await withEditor(async page => {
     await page.getByRole('button', { name: 'Arrow', exact: true }).click();

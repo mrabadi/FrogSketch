@@ -1,4 +1,5 @@
-import { convertColor, convertFillColor, matchingFill, type Mode } from './palette';
+import { convertColor, convertFillColor, type Mode } from './palette';
+import { routeAnchoredElbow } from './connectorRouting';
 
 export { paletteColors } from './palette';
 export type { Mode } from './palette';
@@ -38,7 +39,6 @@ export type SceneElement = Bounds & {
   locked?: boolean;
   text?: string;
   originalText?: string;
-  fillFollowsStroke?: boolean;
   textFollowsStroke?: boolean;
   verticalAlign?: 'top' | 'middle' | 'bottom';
   points?: Point[];
@@ -114,11 +114,6 @@ export function modeStyle(mode: Mode): Style {
   };
 }
 
-export function creationStyleWithFill(mode: Mode, overrides: Partial<Style> = {}): Style {
-  const style = { ...modeStyle(mode), ...overrides };
-  return { ...style, fill: overrides.fill ?? matchingFill(style.stroke, mode) };
-}
-
 export function emptyScene(mode: Mode = 'professional'): Scene {
   return { id: crypto.randomUUID(), mode, background: '#ffffff', elements: [], files: {} };
 }
@@ -131,12 +126,10 @@ export function makeElement(kind: Kind, mode: Mode, geometry: Bounds, overrides:
 
 function convertElement(element: SceneElement, target: Mode, defaults: Style): SceneElement {
   if (element.kind === 'image' || element.kind === 'embeddable' || element.kind === 'unknown') return element;
-  const stroke = convertColor(element.style.stroke, target);
-  const linkedFill = element.fillFollowsStroke && element.style.fill !== 'transparent' ? matchingFill(stroke, target) : 'transparent';
   const style: Style = {
     ...element.style,
-    stroke,
-    fill: linkedFill === 'transparent' ? convertFillColor(element.style.fill, target) : linkedFill,
+    stroke: convertColor(element.style.stroke, target),
+    fill: convertFillColor(element.style.fill, target),
     fillStyle: defaults.fillStyle,
     strokeStyle: defaults.strokeStyle,
     strokeWidth: defaults.strokeWidth,
@@ -196,9 +189,34 @@ export function centerOf(element: Bounds): Point {
 }
 
 type OutlinePoint = { point: Point; outward: Point; inside: boolean; distance: number };
-export type ConnectorAnchor = { element: SceneElement; point: Point; contact: Point };
+type ConnectorSide = 'top' | 'right' | 'bottom' | 'left';
+type ConnectorPort = { side: ConnectorSide; contact: Point; outward: Point };
+export type ConnectorAnchor = { element: SceneElement; point: Point; contact: Point; outward: Point; side?: ConnectorSide };
 const bindingGap = 5;
+const portSnapPixels = 10;
 const bindableKinds = new Set<Kind>(['rectangle', 'diamond', 'ellipse', 'image', 'text', 'embeddable', 'frame']);
+
+export function connectorPorts(element: SceneElement): ConnectorPort[] {
+  const center = centerOf(element);
+  const directions: [ConnectorSide, number, number][] = [['top', 0, -1], ['right', 1, 0], ['bottom', 0, 1], ['left', -1, 0]];
+  return directions.map(([side, x, y]) => ({
+    side,
+    contact: rotated({ x: center.x + x * element.width / 2, y: center.y + y * element.height / 2 }, center, element.angle),
+    outward: rotated({ x, y }, { x: 0, y: 0 }, element.angle),
+  }));
+}
+
+function nearestConnectorPort(element: SceneElement, contact: Point, zoom: number) {
+  let distance = portSnapPixels / zoom;
+  let nearest: ConnectorPort | undefined;
+  for (const port of connectorPorts(element)) {
+    const gap = Math.hypot(port.contact.x - contact.x, port.contact.y - contact.y);
+    if (gap > distance || (gap === distance && nearest)) continue;
+    distance = gap;
+    nearest = port;
+  }
+  return nearest;
+}
 
 function rectangleOutline(at: Point, width: number, height: number, radius: number) {
   const clamp = (value: number, size: number) => Math.min(size, Math.max(-size, value));
@@ -298,10 +316,13 @@ export function findConnectorAnchor(scene: Scene, at: Point, zoom: number, towar
         { x: center.x, y: center.y + Math.sign(dy || 1) * (element.height / 2 + bindingGap) };
       contact = outlineAt(element, rotated(side, center, element.angle));
     }
+    const port = nearestConnectorPort(element, contact.point, zoom);
+    const attachedContact = port?.contact ?? contact.point;
+    const outward = port?.outward ?? contact.outward;
     closest = priority;
     anchor = {
-      element, contact: contact.point,
-      point: { x: contact.point.x + bindingGap * contact.outward.x, y: contact.point.y + bindingGap * contact.outward.y },
+      element, contact: attachedContact, outward, side: port?.side,
+      point: { x: attachedContact.x + bindingGap * outward.x, y: attachedContact.y + bindingGap * outward.y },
     };
   }
   return anchor;
@@ -325,6 +346,22 @@ export function moveConnectorEnds(points: Point[], start: Point | undefined, end
 
 function localToWorld(element: SceneElement, point: Point) {
   return rotated({ x: element.x + point.x, y: element.y + point.y }, centerOf(element), element.angle);
+}
+
+export function routeBoundArrow(scene: Scene, arrow: SceneElement, targets?: ReadonlyMap<string, SceneElement>): Point[] {
+  const points = arrow.points ?? [];
+  if (points.length < 2) return points;
+  const normal = (binding: SceneElement['startBinding'], endpoint: Point) => {
+    if (!binding) return;
+    const element = targets ? targets.get(binding.elementId) : scene.elements.find(item => item.id === binding.elementId);
+    if (!element) return;
+    const outline = outlineAt(element, localToWorld(arrow, endpoint));
+    const port = connectorPorts(element).find(({ contact }) => Math.hypot(contact.x - outline.point.x, contact.y - outline.point.y) < .001);
+    return rotated(port?.outward ?? outline.outward, { x: 0, y: 0 }, -arrow.angle);
+  };
+  const start = normal(arrow.startBinding, points[0]);
+  const end = normal(arrow.endBinding, points.at(-1)!);
+  return start || end ? routeAnchoredElbow(points, start, end) : elbowPoints(points);
 }
 
 function transformAttachment(point: Point, from: SceneElement, to: SceneElement): Point {
@@ -365,8 +402,11 @@ export function reflowArrowBindings(before: Scene, after: Scene): Scene {
     };
     const start = attached(element.startBinding, previousPoints[0], points[0]);
     const end = attached(element.endBinding, previousPoints.at(-1)!, points.at(-1)!);
-    const route = moveConnectorEnds(points, start, end, element.style.arrowStyle === 'elbow');
-    return route === points ? element : { ...element, points: route };
+    const elbow = element.style.arrowStyle === 'elbow';
+    const route = moveConnectorEnds(points, start, end, elbow);
+    if (route === points) return element;
+    const updated = { ...element, points: route };
+    return elbow ? { ...updated, points: routeBoundArrow(after, updated, current) } : updated;
   });
   return elements.some((element, index) => element !== after.elements[index]) ? { ...after, elements } : after;
 }
@@ -491,7 +531,13 @@ export function moveElements(scene: Scene, ids: ReadonlySet<string>, delta: Poin
       );
     return { ...result, points };
   });
-  return { ...scene, elements };
+  const moved = { ...scene, elements };
+  const changedElbow = (element: SceneElement, index: number) => element.kind === 'arrow' && element.style.arrowStyle === 'elbow' &&
+    element.points !== scene.elements[index].points;
+  if (!elements.some(changedElbow)) return moved;
+  const targets = new Map(elements.map(element => [element.id, element]));
+  return { ...moved, elements: elements.map((element, index) => changedElbow(element, index)
+    ? { ...element, points: routeBoundArrow(moved, element, targets) } : element) };
 }
 
 export function duplicateElements(scene: Scene, ids: ReadonlySet<string>, delta: Point = { x: 20, y: 20 }): Scene {

@@ -1,7 +1,6 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
-import { boundsOf, centerOf, creationStyleWithFill, duplicateElements, elbowPoints, makeElement, moveElements, selectedElements } from '../core/scene';
-import { matchingFill } from '../core/palette';
+import { boundsOf, centerOf, duplicateElements, makeElement, modeStyle, moveElements, routeBoundArrow, selectedElements } from '../core/scene';
 import type { Point, Scene, SceneElement, Style } from '../core/scene';
 import { decodeDrawing, decodeLibrary, encodeLibrary } from '../core/formats';
 import { decodeClipboardScene, encodeClipboardSelection } from '../core/clipboard';
@@ -91,7 +90,7 @@ export default function App() {
     : undefined;
   const selected = useMemo(() => selectedElements(scene, selection), [scene, selection]);
   const selectedIds = useMemo(() => new Set(selected.map(element => element.id)), [selected]);
-  const targetStyle = creationStyleWithFill(scene.mode, styleOverrides);
+  const targetStyle = { ...modeStyle(scene.mode), ...styleOverrides };
   const activeStyleTool = textDraft ? 'text' : creationKind(tool);
   const inspectorSelection = activeStyleTool || tool !== 'select' ? [] : selected;
   const editable = !readOnly && drawing.loaded && !drawing.busy;
@@ -224,23 +223,18 @@ export default function App() {
       const applicable = properties.filter(property => supportsStyle(element, property) &&
         (property !== 'stroke' || !hasSelectedContainer || element.textFollowsStroke === true) &&
         change[property] !== element.style[property]);
-      const manualFill = change.fill !== undefined && supportsStyle(element, 'fill') && element.fillFollowsStroke === true;
       const manualText = change.stroke !== undefined && !!element.containerId && !hasSelectedContainer && element.textFollowsStroke === true;
-      if (!applicable.length && !manualFill && !manualText) return element;
+      if (!applicable.length && !manualText) return element;
       const style = { ...element.style, ...Object.fromEntries(applicable.map(property => [property, change[property]])) };
-      if (element.fillFollowsStroke && applicable.includes('stroke') && change.fill === undefined) {
-        style.fill = matchingFill(style.stroke, scene.mode);
-      }
       const update = {
         ...element, style,
-        ...(manualFill ? { fillFollowsStroke: false } : {}),
         ...(manualText ? { textFollowsStroke: false } : {}),
       };
       if (element.kind === 'arrow' && applicable.includes('arrowStyle') &&
           (element.style.arrowStyle === 'elbow' || update.style.arrowStyle === 'elbow')) {
         const endpoints = element.points && element.points.length >= 2 ? [element.points[0], element.points.at(-1)!] :
           [{ x: 0, y: 0 }, { x: element.width, y: element.height }];
-        const route = { ...update, points: update.style.arrowStyle === 'elbow' ? elbowPoints(endpoints) : endpoints };
+        const route = { ...update, points: update.style.arrowStyle === 'elbow' ? routeBoundArrow(scene, { ...update, points: endpoints }) : endpoints };
         rerouted.set(route.id, route);
         return route;
       }

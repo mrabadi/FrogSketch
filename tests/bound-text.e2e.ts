@@ -199,7 +199,10 @@ test('editing text styles keeps the draft open and commits a style-only edit on 
     await page.mouse.dblclick(point.x + 15, point.y + 10);
     assert.equal(await editor.inputValue(), 'Style me');
 
-    const fontSize = page.getByLabel('Font size', { exact: true });
+    const fontSizes = page.getByRole('group', { name: 'Font size', exact: true });
+    assert.equal(await fontSizes.getByRole('button', { name: 'Medium', exact: true }).getAttribute('aria-pressed'), 'true');
+    await fontSizes.getByText('Custom size', { exact: true }).click();
+    const fontSize = fontSizes.getByRole('spinbutton', { name: 'Exact size', exact: true });
     await fontSize.click();
     assert.equal(await editor.inputValue(), 'Style me', 'Focusing a text style control must not submit the draft.');
     await fontSize.fill('32');
@@ -284,5 +287,59 @@ test('shape labels edit as bare text in the outline color and preserve an existi
     assert.ok(updated);
     assert.equal(updated.style.stroke, '#365eaa');
     assert.equal(updated.textFollowsStroke, false);
+  });
+});
+
+test('named font sizes and the exact custom size are available on an open bound label', async () => {
+  await withEditor(async (page, app, profile) => {
+    const scene = emptyScene();
+    const box = makeElement('rectangle', scene.mode, { x: 280, y: 160, width: 230, height: 110 });
+    const label = makeElement('text', scene.mode, { x: 340, y: 199, width: 110, height: 30 }, {
+      text: 'Font sample', containerId: box.id,
+    });
+    label.style.fontSize = 22.75;
+    scene.elements = [box, label];
+    const filename = path.join(profile, 'Labels.rbbt');
+    await writeFile(filename, encodeDrawing(scene, 'rbbt'));
+    await app.evaluate(({ dialog }, file) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
+    }, filename);
+    await command(page, 'File', 'Open…');
+    const shape = page.locator('[data-element-id="' + box.id + '"]');
+    await shape.waitFor();
+    const bounds = await shape.boundingBox();
+    assert.ok(bounds);
+    await page.mouse.dblclick(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    const editor = page.getByLabel('Edit canvas text', { exact: true });
+    assert.equal(await editor.inputValue(), 'Font sample');
+
+    const properties = page.getByRole('complementary', { name: 'Properties', exact: true });
+    const group = properties.getByRole('group', { name: 'Font size', exact: true });
+    await group.waitFor();
+    const choices = [['Small', 16], ['Medium', 20], ['Large', 28], ['Very large', 36]] as const;
+    assert.deepEqual(await group.getByRole('button').evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label'))),
+      choices.map(([name]) => name));
+    assert.equal(await group.locator('[aria-pressed=true]').count(), 0);
+    await group.getByText('Custom size', { exact: true }).click();
+    const exact = group.getByRole('spinbutton', { name: 'Exact size', exact: true });
+    assert.equal(await exact.inputValue(), '22.75');
+    await exact.focus();
+    await exact.press('Tab');
+    assert.equal(await editor.evaluate(element => getComputedStyle(element).fontSize), '22.75px');
+
+    for (const [name, size] of choices) {
+      const button = group.getByRole('button', { name, exact: true });
+      await button.click();
+      assert.equal(await button.getAttribute('aria-pressed'), 'true');
+      assert.equal(await editor.evaluate(element => getComputedStyle(element).fontSize), size + 'px');
+      assert.equal(await editor.inputValue(), 'Font sample');
+    }
+    await exact.fill('31.125');
+    await exact.press('Tab');
+    assert.equal(await group.locator('[aria-pressed=true]').count(), 0);
+    await editor.press('Control+Enter');
+    const saved = await save(page, app, profile);
+    assert.equal(saved.elements.find(item => item.id === label.id)?.style.fontSize, 31.125);
+    assert.equal(saved.elements.find(item => item.id === label.id)?.containerId, box.id);
   });
 });

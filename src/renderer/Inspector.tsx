@@ -74,10 +74,17 @@ function usedColors(elements: readonly SceneElement[], mode: Mode, kind: 'stroke
   return [...colors].sort((first, second) => second[1] - first[1]).slice(0, 5).map(([color]) => color);
 }
 
-function DecimalField({ name, value, change, min, max }: { name: string; value?: number; change: (value: number) => void; min?: number; max?: number }) {
-  const format = (decimal?: number) => decimal === undefined ? '' : String(Math.round(decimal * 10) / 10);
+function DecimalField({ name, value, change, min, max, precise = false }: {
+  name: string;
+  value?: number;
+  change: (value: number) => void;
+  min?: number;
+  max?: number;
+  precise?: boolean;
+}) {
+  const format = (decimal?: number) => decimal === undefined ? '' : String(precise ? decimal : Math.round(decimal * 10) / 10);
   const [text, setText] = useState(format(value));
-  useEffect(() => setText(format(value)), [value]);
+  useEffect(() => setText(format(value)), [value, precise]);
   function submit() {
     if (text === format(value)) return;
     const number = Number(text);
@@ -85,9 +92,32 @@ function DecimalField({ name, value, change, min, max }: { name: string; value?:
     else setText(format(value));
   }
   return <label>{name}<input aria-label={name} type="number" value={text} placeholder={value === undefined ? 'Mixed' : undefined}
-    min={min} max={max} onChange={event => setText(event.target.value)} onBlur={submit} onKeyDown={event => {
+    min={min} max={max} step={precise ? 'any' : undefined} onChange={event => setText(event.target.value)} onBlur={submit} onKeyDown={event => {
       if (event.key === 'Enter') event.currentTarget.blur();
     }} /></label>;
+}
+
+const fontSizes = [
+  { name: 'Small', icon: 'S', size: 16 },
+  { name: 'Medium', icon: 'M', size: 20 },
+  { name: 'Large', icon: 'L', size: 28 },
+  { name: 'Very large', icon: 'XL', size: 36 },
+];
+
+function FontSizeControl({ value, pick }: { value?: number; pick: (size: number) => void }) {
+  return <fieldset className="style-control">
+    <legend>Font size</legend>
+    <div className="style-buttons">
+      {fontSizes.map(({ name, icon, size }) => <button
+        key={size} type="button" className="style-button font-size-preset" title={name} aria-label={name}
+        aria-pressed={value === size} onClick={() => pick(size)}
+      ><span aria-hidden="true">{icon}</span></button>)}
+    </div>
+    <details className="font-size-custom">
+      <summary>Custom size</summary>
+      <DecimalField name="Exact size" min={6} max={280} precise value={value} change={pick} />
+    </details>
+  </fieldset>;
 }
 
 type Choice<T> = { value: T; label: string; glyph: string };
@@ -202,13 +232,13 @@ export function Inspector({
       {available('roughness') && <Options name="Sloppiness" choices={roughChoices} value={value('roughness')} pick={styleAction('roughness')} />}
       {edges && <Options name="Edges" choices={edgeChoices} value={activeTool === 'rectangle' ? cornerRadius ? 12 : 0 : common(edgeValues)} pick={onEdges} />}
       {available('fontFamily') && <>
-        <div className="text-style-row">
+        <div className="style-control">
           <label>Font<select aria-label="Font" value={value('fontFamily') ?? ''} onChange={event => styleAction('fontFamily')(event.target.value)}>
             {value('fontFamily') === undefined && <option value="" disabled>Mixed</option>}
             {[...new Set([value('fontFamily'), ...fontFamilies])].filter(Boolean).map(font => <option key={font} value={font}>{font}</option>)}
           </select></label>
-          <DecimalField name="Font size" min={6} max={280} value={value('fontSize')} change={styleAction('fontSize')} />
         </div>
+        <FontSizeControl value={value('fontSize')} pick={styleAction('fontSize')} />
         <Options name="Text align" choices={textChoices} value={value('textAlign')} pick={styleAction('textAlign')} />
         {verticallyAligned.length > 0 && <Options name="Vertical text align" choices={verticalChoices}
           value={common(verticallyAligned.map(item => (item.verticalAlign ?? 'middle') as VerticalAlign))} pick={onVerticalAlign} />}

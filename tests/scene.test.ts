@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { convertColor, paletteColors } from '../src/core/palette';
+import { convertColor, convertFillColor, paletteColors, pickerPalette } from '../src/core/palette';
 import * as editor from '../src/core/scene';
 
 test('Convert applies the target style while keeping layout, fill state, and heads on their original ends', () => {
@@ -78,7 +78,7 @@ test('Converting part of a drawing includes frame children and leaves the creati
   assert.equal(converted.mode, 'sketch');
   assert.equal(converted.elements[1].style.startHead, 'triangle');
   assert.equal(converted.elements[1].style.endHead, 'triangle');
-  assert.equal(converted.elements[1].style.stroke, '#deadb4');
+  assert.equal(converted.elements[1].style.stroke, '#d5a5c0');
   assert.equal(converted.elements[1].style.fill, 'transparent');
   assert.strictEqual(converted.elements[2], outside);
 });
@@ -95,12 +95,25 @@ test('Every template swatch maps to a valid tint and the paired Professional pal
     assert.ok(professional.has(convertColor(swatch, 'professional')), swatch + ' has a Professional match');
   }
   for (const [color, expected] of [
-    ['#fcc2d7', '#edcfd3'], ['#eebefa', '#d8cbe0'], ['#99e9f2', '#c8dce5'], ['#96f2d7', '#cce0d7'],
+    ['#fcc2d7', '#e9cee0'], ['#eebefa', '#e2ccdd'], ['#99e9f2', '#c2dce1'], ['#96f2d7', '#c3ddd7'],
   ]) {
     assert.equal(convertColor(color, 'professional'), expected);
   }
   assert.equal(convertColor('#12a76c', 'professional'), '#12a76c');
   assert.equal(convertColor('transparent', 'sketch'), 'transparent');
+});
+
+test('Professional and Sketch offer the same palette families and every fill tint round-trips', () => {
+  for (const control of ['stroke', 'background', 'canvas'] as const) {
+    const professional = pickerPalette('professional', control).families;
+    const sketch = pickerPalette('sketch', control).families;
+    assert.deepEqual(professional.map(family => family.id), sketch.map(family => family.id), 'The same families occupy the same grid positions');
+    assert.deepEqual(professional.map(family => family.colors.length), sketch.map(family => family.colors.length));
+  }
+  for (const color of paletteColors('sketch')) {
+    assert.equal(convertColor(convertColor(color, 'professional'), 'sketch'), color, 'Stroke ' + color);
+    assert.equal(convertFillColor(convertFillColor(color, 'professional'), 'sketch'), color, 'Fill ' + color);
+  }
 });
 
 test('a filled closed outline can be selected from the interior', () => {
@@ -125,4 +138,29 @@ test('Convert swaps native background swatches while preserving independent cust
   assert.deepEqual(sketch.elements.map(item => item.style.fill), ['#b2f2bb', '#fff5f5', '#fedc81', 'transparent']);
   const professional = editor.convertScene(sketch, 'professional');
   assert.deepEqual(professional.elements.map(item => item.style.fill), scene.elements.map(item => item.style.fill));
+});
+
+test('canonical ports rotate with rectangles, diamonds, and ellipses', () => {
+  for (const kind of ['rectangle', 'diamond', 'ellipse'] as const) {
+    const element = editor.makeElement(kind, 'professional', { x: 100, y: 100, width: 80, height: 40 }, { angle: Math.PI / 2 });
+    const positions = editor.connectorPorts(element).map(({ side, contact, outward }) => [
+      side, Math.round(contact.x), Math.round(contact.y), Math.round(outward.x) || 0, Math.round(outward.y) || 0,
+    ]);
+    assert.deepEqual(positions, [
+      ['top', 160, 120, 1, 0], ['right', 140, 160, 0, 1], ['bottom', 120, 120, -1, 0], ['left', 140, 80, 0, -1],
+    ]);
+  }
+});
+
+test('port preference is ten screen pixels along the outline while other points can still attach', () => {
+  const scene = editor.emptyScene();
+  scene.elements.push(editor.makeElement('rectangle', 'professional', { x: 100, y: 100, width: 160, height: 120 }));
+  const point = { x: 93, y: 174 };
+  const defaultZoom = editor.findConnectorAnchor(scene, point, 1);
+  assert.deepEqual(defaultZoom?.contact, { x: 100, y: 174 });
+  assert.equal(defaultZoom?.side, undefined);
+  const zoomedOut = editor.findConnectorAnchor(scene, point, .5);
+  assert.equal(zoomedOut?.side, 'left');
+  assert.deepEqual(zoomedOut?.point, { x: 95, y: 160 });
+  assert.equal(editor.findConnectorAnchor(scene, { ...point, y: 166 }, 2)?.side, undefined);
 });

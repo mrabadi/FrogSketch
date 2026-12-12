@@ -66,9 +66,9 @@ test('the left-side Stroke picker exposes legacy quick colors, family shades, an
     await stroke.click();
     const picker = page.getByRole('dialog', { name: 'Stroke colors' });
     const colors = picker.getByRole('group', { name: 'Colors', exact: true });
-    assert.deepEqual(await colors.getByRole('button').evaluateAll(buttons => buttons.slice(0, 5).map(button => button.getAttribute('data-color-family'))),
-      ['transparent', 'white', 'gray', 'black', 'bronze']);
-    await picker.press('a');
+    assert.deepEqual(await colors.getByRole('button').evaluateAll(buttons => buttons.map(button => button.getAttribute('data-color-family'))),
+      ['transparent', 'white', 'gray', 'black', 'bronze', 'cyan', 'blue', 'violet', 'grape', 'pink', 'green', 'teal', 'yellow', 'orange', 'red']);
+    await picker.press('z');
     const shades = picker.getByRole('group', { name: 'Shades', exact: true });
     assert.equal(await shades.getByRole('button').count(), 5);
     await page.keyboard.press('Tab');
@@ -197,7 +197,7 @@ test('changing a selected arrow to Elbow reroutes it without moving its endpoint
   });
 });
 
-test('colored outlines choose related backgrounds until a fill is explicitly selected', async () => {
+test('changing an outline leaves a new shape unfilled and keeps an explicit fill independent', async () => {
   await withEditor(async page => {
     const canvas = page.getByRole('application', { name: 'Drawing canvas' });
     const props = page.getByRole('complementary', { name: 'Properties', exact: true });
@@ -206,12 +206,44 @@ test('colored outlines choose related backgrounds until a fill is explicitly sel
     await props.getByRole('button', { name: 'Stroke #2f6b57', exact: true }).click();
     await page.mouse.click(surface.x + 310, surface.y + 190);
     const rectangle = canvas.locator('[data-kind=rectangle]').locator('rect').first();
-    assert.equal(await rectangle.getAttribute('fill'), '#e6f0ec', 'Green outline should pick the Professional green fill');
+    assert.equal(await rectangle.getAttribute('stroke'), '#2f6b57');
+    assert.equal(await rectangle.getAttribute('fill'), 'transparent', 'Changing Stroke must not add a fill');
 
+    await props.getByRole('button', { name: 'Background #e6f0ec', exact: true }).click();
     await props.getByRole('button', { name: 'Stroke #356078', exact: true }).click();
-    assert.equal(await rectangle.getAttribute('fill'), '#e4edf1');
+    assert.equal(await rectangle.getAttribute('stroke'), '#356078');
+    assert.equal(await rectangle.getAttribute('fill'), '#e6f0ec', 'Changing Stroke must preserve an explicit Background');
     await props.getByRole('button', { name: 'Background transparent', exact: true }).click();
     await props.getByRole('button', { name: 'Stroke #994a55', exact: true }).click();
     assert.equal(await rectangle.getAttribute('fill'), 'transparent', 'Explicit transparency remains in effect');
+  });
+});
+
+test('the outline of a selected thin rectangle stays visibly in the chosen stroke color', async () => {
+  await withEditor(async page => {
+    const canvas = page.getByRole('application', { name: 'Drawing canvas' });
+    const properties = page.getByRole('complementary', { name: 'Properties', exact: true });
+    await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
+    await properties.getByRole('button', { name: 'Thin', exact: true }).click();
+    const surface = (await canvas.boundingBox())!;
+    await page.mouse.click(surface.x + 330, surface.y + 220);
+    await properties.getByRole('button', { name: 'Stroke #994a55', exact: true }).click();
+    const outline = canvas.locator('[data-kind=rectangle] rect').first();
+    assert.equal(await outline.getAttribute('stroke'), '#994a55');
+    const edge = (await outline.boundingBox())!;
+    const screenshot = await page.screenshot({ scale: 'css' });
+    const pixels = await page.evaluate(async ({ data, x, y }) => {
+      const image = new Image();
+      image.src = 'data:image/png;base64,' + data;
+      await image.decode();
+      const sample = document.createElement('canvas');
+      sample.width = 1;
+      sample.height = 2;
+      const context = sample.getContext('2d')!;
+      context.drawImage(image, -x, -y + 1);
+      return Array.from(context.getImageData(0, 0, 1, 2).data);
+    }, { data: screenshot.toString('base64'), x: Math.round(edge.x + edge.width * .3), y: Math.round(edge.y) });
+    assert.ok(pixels[0] > pixels[1] + 20 || pixels[4] > pixels[5] + 20,
+      'The red object edge should be visible under the selection: ' + pixels.join(','));
   });
 });
